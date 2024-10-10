@@ -1,9 +1,11 @@
 import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 import cv2
 import numpy as np
 import ArducamDepthCamera as ac
 
-
+confidence_value = 30
 BaseOptions = mp.tasks.BaseOptions
 PoseLandmarker = mp.tasks.vision.PoseLandmarker
 PoseLandmarkerOptions = mp.tasks.vision.PoseLandmarkerOptions
@@ -53,7 +55,10 @@ def main():
                 cv2.imshow("Preview", confidence_buf)
 
                 cv2.imshow("Preview", result_image)
-                landmarker.detect_async(result_image, 2000)
+
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=result_image)
+
+                landmarker.detect_async(mp_image, 2000)
             
                 cam.releaseFrame(frame)
 
