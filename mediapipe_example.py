@@ -4,6 +4,7 @@ from mediapipe.tasks.python import vision
 import cv2
 import numpy as np
 import ArducamDepthCamera as ac
+import time
 
 confidence_value = 30
 BaseOptions = mp.tasks.BaseOptions
@@ -61,7 +62,7 @@ def main():
 
                 mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=result_image)
 
-                landmarker.detect_async(mp_image, 2000)
+                landmarker.detect_async(mp_image, int(time.time() * 1000))
             
                 cam.releaseFrame(frame)
 
@@ -71,4 +72,4 @@ def main():
         cam.stop()
         cam.close()
 
-
+main()
