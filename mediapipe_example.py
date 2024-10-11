@@ -6,7 +6,7 @@ from mediapipe.framework.formats import landmark_pb2
 import cv2
 import numpy as np
 import ArducamDepthCamera as ac
-import time
+import time, random
 
 
 confidence_value = 30
@@ -43,7 +43,7 @@ def draw_landmarks_on_image(rgb_image, detection_result):
 # Create a pose landmarker instance with the live stream mode:
 def process_result(result: PoseLandmarkerResult, output_image: mp.Image, timestamp_ms: int):
     print('pose landmarker result: {}'.format(result))
-    cv2.imshow(draw_landmarks_on_image(output_image, result))
+    # cv2.imshow("Mediapipe Output", draw_landmarks_on_image(output_image.numpy_view(), result))
     # cv2.imshow(output_image)
 
 
@@ -67,7 +67,8 @@ def main():
     ret = cam.start(ac.TOFOutput.DEPTH)
 
     r = cam.getControl(ac.TOFControl.RANGE)
-
+    
+    _frameid = 1
     with PoseLandmarker.create_from_options(options) as landmarker:
         while True:
             frame = cam.requestFrame(2000)
@@ -82,13 +83,13 @@ def main():
                 # cv2.normalize(confidence_buf, confidence_buf, 1, 0, cv2.NORM_MINMAX)
                 # cv2.imshow("Preview", confidence_buf)
 
-                cv2.imshow("Preview", result_image)
+                # cv2.imshow("Preview", result_image)
 
                 mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=result_image)
 
-                landmarker.detect_async(mp_image, int(time.time() * 1000))
-            
+                landmarker.detect_async(mp_image, _frameid)
                 cam.releaseFrame(frame)
+                _frameid += 1
 
             key = cv2.waitKey(1)
             if key == ord('q'):
@@ -97,3 +98,4 @@ def main():
         cam.close()
 
 main()
+
