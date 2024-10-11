@@ -35,6 +35,12 @@ COUNTER, FPS = 0, 0
 START_TIME = time.time()
 DETECTION_RESULT = None
 
+confidence_value = 30
+
+def getPreviewRGB(preview: np.ndarray, confidence: np.ndarray) -> np.ndarray:
+    preview = np.nan_to_num(preview)
+    preview[confidence < confidence_value] = (0, 0, 0)
+    return preview
 
 def run(model: str, num_poses: int,
         min_pose_detection_confidence: float,
