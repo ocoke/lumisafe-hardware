@@ -128,46 +128,46 @@ def run(model: str, num_poses: int,
             rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_image)
 
-        # Run pose landmarker using the model.
-        detector.detect_async(mp_image, time.time_ns() // 1_000_000)
+            # Run pose landmarker using the model.
+            detector.detect_async(mp_image, time.time_ns() // 1_000_000)
 
-        # Show the FPS
-        fps_text = 'FPS = {:.1f}'.format(FPS)
-        text_location = (left_margin, row_size)
-        current_frame = image
-        cv2.putText(current_frame, fps_text, text_location,
-                    cv2.FONT_HERSHEY_DUPLEX,
-                    font_size, text_color, font_thickness, cv2.LINE_AA)
+            # Show the FPS
+            fps_text = 'FPS = {:.1f}'.format(FPS)
+            text_location = (left_margin, row_size)
+            current_frame = image
+            cv2.putText(current_frame, fps_text, text_location,
+                        cv2.FONT_HERSHEY_DUPLEX,
+                        font_size, text_color, font_thickness, cv2.LINE_AA)
 
-        if DETECTION_RESULT:
-            # Draw landmarks.
-            for pose_landmarks in DETECTION_RESULT.pose_landmarks:
-                # Draw the pose landmarks.
-                pose_landmarks_proto = landmark_pb2.NormalizedLandmarkList()
-                pose_landmarks_proto.landmark.extend([
-                    landmark_pb2.NormalizedLandmark(x=landmark.x, y=landmark.y,
-                                                    z=landmark.z) for landmark
-                    in pose_landmarks
-                ])
-                mp_drawing.draw_landmarks(
-                    current_frame,
-                    pose_landmarks_proto,
-                    mp_pose.POSE_CONNECTIONS,
-                    mp_drawing_styles.get_default_pose_landmarks_style())
+            if DETECTION_RESULT:
+                # Draw landmarks.
+                for pose_landmarks in DETECTION_RESULT.pose_landmarks:
+                    # Draw the pose landmarks.
+                    pose_landmarks_proto = landmark_pb2.NormalizedLandmarkList()
+                    pose_landmarks_proto.landmark.extend([
+                        landmark_pb2.NormalizedLandmark(x=landmark.x, y=landmark.y,
+                                                        z=landmark.z) for landmark
+                        in pose_landmarks
+                    ])
+                    mp_drawing.draw_landmarks(
+                        current_frame,
+                        pose_landmarks_proto,
+                        mp_pose.POSE_CONNECTIONS,
+                        mp_drawing_styles.get_default_pose_landmarks_style())
 
-        if (output_segmentation_masks and DETECTION_RESULT):
-            if DETECTION_RESULT.segmentation_masks is not None:
-                segmentation_mask = DETECTION_RESULT.segmentation_masks[0].numpy_view()
-                mask_image = np.zeros(image.shape, dtype=np.uint8)
-                mask_image[:] = mask_color
-                condition = np.stack((segmentation_mask,) * 3, axis=-1) > 0.1
-                visualized_mask = np.where(condition, mask_image, current_frame)
-                current_frame = cv2.addWeighted(current_frame, overlay_alpha,
-                                                visualized_mask, overlay_alpha,
-                                                0)
+            if (output_segmentation_masks and DETECTION_RESULT):
+                if DETECTION_RESULT.segmentation_masks is not None:
+                    segmentation_mask = DETECTION_RESULT.segmentation_masks[0].numpy_view()
+                    mask_image = np.zeros(image.shape, dtype=np.uint8)
+                    mask_image[:] = mask_color
+                    condition = np.stack((segmentation_mask,) * 3, axis=-1) > 0.1
+                    visualized_mask = np.where(condition, mask_image, current_frame)
+                    current_frame = cv2.addWeighted(current_frame, overlay_alpha,
+                                                    visualized_mask, overlay_alpha,
+                                                    0)
 
-        cv2.imshow('pose_landmarker', current_frame)
-        cam.releaseFrame(frame)
+            cv2.imshow('pose_landmarker', current_frame)
+            cam.releaseFrame(frame)
         # Stop the program if the ESC key is pressed.
         if cv2.waitKey(1) == 27:
             break
