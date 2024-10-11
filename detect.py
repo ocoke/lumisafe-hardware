@@ -20,6 +20,7 @@ import time
 import cv2
 import mediapipe as mp
 import numpy as np
+import ArducamDepthCamera as ac
 
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
@@ -59,9 +60,15 @@ def run(model: str, num_poses: int,
   """
 
     # Start capturing video input from the camera
-    cap = cv2.VideoCapture(camera_id)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cam = ac.ArducamCamera()
+    black_color = (0,0,0)
+    white_color = (255,255,255)
+    ret = cam.open(ac.TOFConnect.CSI, 0)
+
+    ret = cam.start(ac.TOFOutput.DEPTH)
+
+    r = cam.getControl(ac.TOFControl.RANGE)
+
 
     # Visualization parameters
     row_size = 50  # pixels
@@ -99,18 +106,21 @@ def run(model: str, num_poses: int,
     detector = vision.PoseLandmarker.create_from_options(options)
 
     # Continuously capture images from the camera and run inference
-    while cap.isOpened():
-        success, image = cap.read()
-        if not success:
-            sys.exit(
-                'ERROR: Unable to read from webcam. Please verify your webcam settings.'
-            )
+    while True:
+        frame = cam.requestFrame(2000)
+        if frame is not None and isinstance(frame, ac.DepthData):
+            depth_buf = frame.getDepthData()
+            confidence_buf = frame.getConfidenceData()
+            image = (depth_buf * (255.0 / r)).astype(np.uint8)
+            image = cv2.applyColorMap(image, cv2.COLORMAP_RAINBOW)
+            image = getPreviewRGB(image, confidence_buf)
 
-        image = cv2.flip(image, 1)
+            image = cv2.flip(image, 1)
+            
 
-        # Convert the image from BGR to RGB as required by the TFLite model.
-        rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_image)
+            # Convert the image from BGR to RGB as required by the TFLite model.
+            rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_image)
 
         # Run pose landmarker using the model.
         detector.detect_async(mp_image, time.time_ns() // 1_000_000)
@@ -151,13 +161,14 @@ def run(model: str, num_poses: int,
                                                 0)
 
         cv2.imshow('pose_landmarker', current_frame)
-
+        cam.releaseFrame(frame)
         # Stop the program if the ESC key is pressed.
         if cv2.waitKey(1) == 27:
             break
 
     detector.close()
-    cap.release()
+    cam.stop()
+    cam.close()
     cv2.destroyAllWindows()
 
 
@@ -168,7 +179,7 @@ def main():
         '--model',
         help='Name of the pose landmarker model bundle.',
         required=False,
-        default='pose_landmarker.task')
+        default='pose_landmarker_lite.task')
     parser.add_argument(
         '--numPoses',
         help='Max number of poses that can be detected by the landmarker.',
