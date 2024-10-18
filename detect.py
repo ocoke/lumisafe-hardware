@@ -118,8 +118,8 @@ def run(model: str, num_poses: int,
             depth_buf = frame.getDepthData()
             confidence_buf = frame.getConfidenceData()
             image = (depth_buf * (255.0 / r)).astype(np.uint8)
-            image = cv2.applyColorMap(image, cv2.COLORMAP_RAINBOW)
-            image = getPreviewRGB(image, confidence_buf)
+            # image = cv2.applyColorMap(image, cv2.COLORMAP_RAINBOW)
+            # image = getPreviewRGB(image, confidence_buf)
 
             image = cv2.flip(image, 1)
             
