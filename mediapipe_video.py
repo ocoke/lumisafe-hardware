@@ -64,8 +64,8 @@ def main():
         while True:
             success, frame = cap.read()
             if success:
-
-                frame = cv2.resize(frame, (640, 400))
+                cv2.imshow("Raw Frame", frame)
+                frame = cv2.resize(frame, (1280, 720))
                 rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
 
