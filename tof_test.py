@@ -94,8 +94,8 @@ def main():
 
             frame = (depth_buf * (255.0 / r)).astype(np.uint8)
 
-            result_image = cv2.applyColorMap(result_image, cv2.COLORMAP_RAINBOW)
-            result_image = getPreviewRGB(result_image, confidence_buf)
+            frame = cv2.applyColorMap(frame, cv2.COLORMAP_RAINBOW)
+            frame = getPreviewRGB(frame, confidence_buf)
 
 
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
