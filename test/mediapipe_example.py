@@ -16,7 +16,7 @@ PoseLandmarkerOptions = mp.tasks.vision.PoseLandmarkerOptions
 PoseLandmarkerResult = mp.tasks.vision.PoseLandmarkerResult
 VisionRunningMode = mp.tasks.vision.RunningMode
 
-model_path = './pose_landmarker_lite.task'
+model_path = '../models/pose_landmarker_lite.task'
 
 
 def draw_landmarks_on_image(rgb_image, detection_result):
