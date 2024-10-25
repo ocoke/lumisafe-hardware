@@ -17,7 +17,7 @@ VisionRunningMode = mp.tasks.vision.RunningMode
 mp_drawing = mp.solutions.drawing_utils 
 mp_drawing_styles = mp.solutions.drawing_styles
 
-model_path = '/home/junyu/lumisafe-hardware/pose_landmarker_lite.task'
+model_path = './models/pose_landmarker_lite.task'
 
 confidence_value = 30
 
