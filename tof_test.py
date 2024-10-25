@@ -82,12 +82,12 @@ def main():
     
     with PoseLandmarker.create_from_options(options) as landmarker:
         while True:
-            frame = cam.requestFrame(2000)
+            frame = cam.requestFrame(200)
 
             if frame is None or not isinstance(frame, ac.DepthData):
                 continue
 
-            # frame = cv2.resize(frame, (640, 400))
+            
 
             depth_buf = frame.getDepthData()
             confidence_buf = frame.getConfidenceData()
@@ -105,7 +105,7 @@ def main():
 
             landmarker.detect_async(mp_image, int(frame_timestamp_ms))
             
-            frame_timestamp_ms += 100
+            frame_timestamp_ms += 200
             cam.releaseFrame(frame)
             # Check if there is a new result to display
             if processor.result is not None:
