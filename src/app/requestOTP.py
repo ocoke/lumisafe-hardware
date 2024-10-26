@@ -32,7 +32,7 @@ def requestOTP(auth: str, deviceId: str, apiUrl: str) -> str:
 
     if response.status_code == 200:
         res = response.json()
-        if res.code == 200:
-            return res.data.otp
+        if res['code'] == 200:
+            return res['data']['otp']
     else:
         raise Exception(f"Failed to request OTP: {response.status_code} - {response.text}")

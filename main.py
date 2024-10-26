@@ -2,6 +2,8 @@ import src.app.requestOTP as requestOTP
 import os
 import uuid
 from dotenv import load_dotenv
+from rich import print
+from rich.console import Console
 
 load_dotenv()
 
@@ -26,11 +28,15 @@ IS_BINDED = os.path.isfile('.device.lock')
 
 
 def main():
+    console = Console()
     if not IS_BINDED:
-        print("Device is not binded with a user. Requesting an One-Time-Code for signing in...")
-        otp = requestOTP.requestOTP(AUTH, DEVICE_ID, ENDPOINT)
-        print("Please open Lumisafe App, 'Devices', and press the add button to enter the One-Time-Code to bind your device.")
-        print("Your One-Time-Code is: ", otp)
+        console.log("Device is not binded with a user.")
+        console.log("Please open Lumisafe App, 'Devices', and press the add button to enter the One-Time-Code to bind your device.")
+
+        with console.status("[bold green]Requesting an One-Time Code...") as status:
+            otp = requestOTP.requestOTP(AUTH, DEVICE_ID, ENDPOINT)
+        
+        console.log("Your One-Time-Code is: [bold]{}".format(otp))
 
         input("Press Enter after you have entered the One-Time-Code in the app...")
 
