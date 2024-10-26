@@ -1,12 +1,13 @@
 import src.app.requestOTP as requestOTP
+import src.app.bindDevice as bindDevice
 import os
 import uuid
 from dotenv import load_dotenv
 from rich import print
 from rich.console import Console
 
+# Load environment variables from .env
 load_dotenv()
-
 
 
 ENDPOINT = os.getenv("API_ENDPOINT")
@@ -16,6 +17,7 @@ try:
     with open('.device', 'r') as file:
         DEVICE_ID = file.read().strip()
 except:
+    # if there is no .device file, create one with a new UUID
     with open('.device', 'w') as file:
         deviceUuid = str(uuid.uuid4())
         file.write(deviceUuid)
@@ -24,10 +26,13 @@ except:
 if not ENDPOINT or not AUTH:
     raise ValueError("API_ENDPOINT and OTP_SECRET must be set in environment variables.")
 
-IS_BINDED = os.path.isfile('.device.lock')
+
+# If there is no .device.key file, the device is not binded
+IS_BINDED = os.path.isfile('.device.key')
 
 
 def main():
+    TOKEN = ""
     console = Console()
     if not IS_BINDED:
         console.log("Device is not binded with a user.")
@@ -40,6 +45,17 @@ def main():
 
         input("Press Enter after you have entered the One-Time-Code in the app...")
 
+        with console.status("[bold green]Binding device...") as status:
+            bindData = bindDevice.bindDevice(otp, DEVICE_ID, ENDPOINT)
+            console.log("Device binded successfully.")
+            # Write device key to file
+            with open('.device.key', 'w') as file:
+                file.write(bindData['deviceKey'])
+            # Set token
+            TOKEN = bindData['token']
+        
+        console.log("[bold green]Your device is now binded with the user.")
+        
         
 
 
