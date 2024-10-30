@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from rich import print
 from rich.console import Console
 import src.app.token as token
+import time
 
 # Load environment variables from .env
 load_dotenv()
@@ -47,7 +48,18 @@ def main():
         input("Press Enter after you have entered the One-Time-Code in the app...")
 
         with console.status("[bold green]Binding device...") as status:
-            bindData = device.bindDevice(otp, DEVICE_ID, ENDPOINT)
+            bindData = None
+            attempts = 0
+            while not bindData or not bindData['deviceKey'] or not bindData['token']:
+                bindData = device.bindDevice(otp, DEVICE_ID, ENDPOINT)
+                if attempts != 0:
+                    console.log("Binding failed. Retrying...")
+                if attempts > 5:
+                    console.log("Binding failed. Please try again later.")
+                    return
+                attempts += 1
+                time.sleep(3)
+            
             console.log("Device binded successfully.")
             # Write device key to file
             with open('.device.key', 'w') as file:
