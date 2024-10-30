@@ -5,7 +5,7 @@ import uuid
 from dotenv import load_dotenv
 from rich import print
 from rich.console import Console
-import src.app.getToken as token
+import src.app.token as token
 
 # Load environment variables from .env
 load_dotenv()
