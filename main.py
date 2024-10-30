@@ -1,10 +1,11 @@
-import src.app.requestOTP as requestOTP
-import src.app.bindDevice as bindDevice
+import src.app.otp as otp
+import src.app.device as device
 import os
 import uuid
 from dotenv import load_dotenv
 from rich import print
 from rich.console import Console
+import src.app.getToken as token
 
 # Load environment variables from .env
 load_dotenv()
@@ -39,14 +40,14 @@ def main():
         console.log("Please open Lumisafe App, 'Devices', and press the add button to enter the One-Time-Code to bind your device.")
 
         with console.status("[bold green]Requesting an One-Time Code...") as status:
-            otp = requestOTP.requestOTP(AUTH, DEVICE_ID, ENDPOINT)
+            otp = otp.requestOTP(AUTH, DEVICE_ID, ENDPOINT)
         
         console.log("Your One-Time-Code is: [bold]{}".format(otp))
 
         input("Press Enter after you have entered the One-Time-Code in the app...")
 
         with console.status("[bold green]Binding device...") as status:
-            bindData = bindDevice.bindDevice(otp, DEVICE_ID, ENDPOINT)
+            bindData = device.bindDevice(otp, DEVICE_ID, ENDPOINT)
             console.log("Device binded successfully.")
             # Write device key to file
             with open('.device.key', 'w') as file:
@@ -55,9 +56,18 @@ def main():
             TOKEN = bindData['token']
         
         console.log("[bold green]Your device is now binded with the user.")
-        
+
+    else:
+        with open('.device.key', 'r') as file:
+            deviceKey = file.read().strip()
+        console.log("Device is already binded with a user.")
+        with console.status("[bold green]Trying to get token from .device.key file...") as status:
+            # get the token from the device key
+            TOKEN = token.getToken(DEVICE_ID, deviceKey, ENDPOINT)
+        console.log("[bold green]Token refreshed successfully.")
         
 
+    # Main loop
 
     return
 
