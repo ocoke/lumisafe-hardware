@@ -1,4 +1,4 @@
-import src.app.otp as otp
+import src.app.otp as requestOTP
 import src.app.device as device
 import os
 import uuid
@@ -40,7 +40,7 @@ def main():
         console.log("Please open Lumisafe App, 'Devices', and press the add button to enter the One-Time-Code to bind your device.")
 
         with console.status("[bold green]Requesting an One-Time Code...") as status:
-            otp = otp.requestOTP(AUTH, DEVICE_ID, ENDPOINT)
+            otp = requestOTP.requestOTP(AUTH, DEVICE_ID, ENDPOINT)
         
         console.log("Your One-Time-Code is: [bold]{}".format(otp))
 
