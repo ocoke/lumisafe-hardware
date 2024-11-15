@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import time
 import threading
+import ArducamDepthCamera as ac
 
 BaseOptions = mp.tasks.BaseOptions
 PoseLandmarker = mp.tasks.vision.PoseLandmarker
@@ -16,7 +17,14 @@ VisionRunningMode = mp.tasks.vision.RunningMode
 mp_drawing = mp.solutions.drawing_utils 
 mp_drawing_styles = mp.solutions.drawing_styles
 
-model_path = '/home/junyu/lumisafe-hardware/pose_landmarker_lite.task'
+model_path = './models/pose_landmarker_lite.task'
+
+confidence_value = 30
+
+def getPreviewRGB(preview: np.ndarray, confidence: np.ndarray) -> np.ndarray:
+    preview = np.nan_to_num(preview)
+    preview[confidence < confidence_value] = (0, 0, 0)
+    return preview
 
 def draw_landmarks_on_image(rgb_image, detection_result):
     pose_landmarks_list = detection_result.pose_landmarks
@@ -52,49 +60,63 @@ class PoseLandmarkerProcessor:
             self.output_image = output_image
 
 def main():
-    cap = cv2.VideoCapture("main.mp4")
-    fps = cap.get(cv2.CAP_PROP_FPS)
-    frame_duration_ms = 1000 / fps
-    frame_timestamp_ms = 0
-    processor = PoseLandmarkerProcessor()
-    options = PoseLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=model_path),
-        running_mode=VisionRunningMode.LIVE_STREAM,
-        result_callback=processor.process_result)
+    cam = ArducamTOFCamera()
+    processor = PoseProcessor()  # Assuming this exists
     
-    with PoseLandmarker.create_from_options(options) as landmarker:
+    # Initialize camera with explicit settings
+    cam.start()
+    time.sleep(2)  # Warm-up time
+    
+    try:
         while True:
-            success, frame = cap.read()
-            if not success:
-                break
+            # Add frame rate control
+            start_time = time.time()
+            
+            # Capture frame with error checking
+            frame = cam.get_frame()
+            if frame is None:
+                print("Failed to grab frame")
+                continue
+                
+            # Ensure frame is valid
+            if frame.size == 0:
+                print("Empty frame detected")
+                continue
 
-            frame = cv2.resize(frame, (640, 400))
-            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+            # Process frame
+            processor.process_frame(frame)
 
-            landmarker.detect_async(mp_image, int(frame_timestamp_ms))
-            frame_timestamp_ms += frame_duration_ms
-
-            # Check if there is a new result to display
             if processor.result is not None:
                 with processor.lock:
                     result = processor.result
                     output_image = processor.output_image
-                    processor.result = None  # Reset to indicate we've processed this result
+                    processor.result = None
 
-                print('Pose landmarker result:', result)
-                annotated_image = draw_landmarks_on_image(output_image.numpy_view(), result)
-                cv2.imshow("Annotated Image", cv2.cvtColor(annotated_image, cv2.COLOR_RGB2BGR))
-                if result.segmentation_masks:
-                    segmentation_mask = result.segmentation_masks[0].numpy_view()
-                    visualized_mask = np.repeat(segmentation_mask[:, :, np.newaxis], 3, axis=2) * 255
-                    cv2.imshow("Segmentation Mask", visualized_mask.astype(np.uint8))
+                if result and output_image is not None:
+                    annotated_image = draw_landmarks_on_image(output_image.numpy_view(), result)
+                    cv2.imshow("Annotated Image", cv2.cvtColor(annotated_image, cv2.COLOR_RGB2BGR))
+                    
+                    if result.segmentation_masks:
+                        segmentation_mask = result.segmentation_masks[0].numpy_view()
+                        visualized_mask = np.repeat(segmentation_mask[:, :, np.newaxis], 3, axis=2) * 255
+                        cv2.imshow("Segmentation Mask", visualized_mask.astype(np.uint8))
+
+            # Control frame rate (e.g., 30 FPS)
+            elapsed_time = time.time() - start_time
+            if elapsed_time < 1/30:  # 30 FPS
+                time.sleep(1/30 - elapsed_time)
 
             key = cv2.waitKey(1)
             if key == ord('q'):
                 break
-    cap.release()
-    cv2.destroyAllWindows()
+
+    except Exception as e:
+        print(f"Error occurred: {e}")
+        
+    finally:
+        cam.stop()
+        cam.close()
+        cv2.destroyAllWindows()
 
 if __name__ == "__main__":
     main()

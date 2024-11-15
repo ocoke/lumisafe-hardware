@@ -1,0 +1,6 @@
+.env
+.swp
+.DS_Store
+.device
+__pycache__
+.device.key
