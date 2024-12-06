@@ -53,35 +53,34 @@ class PoseLandmarkerProcessor:
         self.result = None
         self.output_image = None
         self.lock = threading.Lock()
+        self.processing = False  # Flag to indicate if processing is ongoing
 
     def process_result(self, result: PoseLandmarkerResult, output_image: mp.Image, timestamp_ms: int):
         with self.lock:
             self.result = result
             self.output_image = output_image
+            self.processing = False  # Reset the flag when processing is done
 
 def main():
     cam = ac.ArducamCamera()
     cfg_path = None
-    black_color = (0,0,0)
-    white_color = (255,255,255)
+    black_color = (0, 0, 0)
+    white_color = (255, 255, 255)
     ret = cam.open(ac.TOFConnect.CSI, 0)
 
     ret = cam.start(ac.TOFOutput.DEPTH)
 
     r = cam.getControl(ac.TOFControl.RANGE)
 
-    # cap = cv2.VideoCapture("main.mp4")
-    # fps = cap.get(cv2.CAP_PROP_FPS)
-    # frame_duration_ms = 1000 / fps
-    frame_timestamp_ms = 0
     processor = PoseLandmarkerProcessor()
     options = PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=model_path),
         running_mode=VisionRunningMode.LIVE_STREAM,
         result_callback=processor.process_result)
-    
+
     with PoseLandmarker.create_from_options(options) as landmarker:
         while True:
+            # Discard any frames currently in the buffer
             while True:
                 old_frame = cam.requestFrame(0)
                 if old_frame is None:
@@ -93,36 +92,32 @@ def main():
             if frame is None or not isinstance(frame, ac.DepthData):
                 continue
 
-            
-
             depth_buf = frame.getDepthData()
             confidence_buf = frame.getConfidenceData()
 
             result_image = (depth_buf * (255.0 / r)).astype(np.uint8)
-
-            # result_image = cv2.applyColorMap(result_image, cv2.COLORMAP_RAINBOW)
-            # result_image = getPreviewRGB(result_image, confidence_buf)
-
-
-            rgb_frame = cv2.cvtColor(result_image, cv2.COLOR_BGR2RGB)
-
+            rgb_frame = cv2.cvtColor(result_image, cv2.COLOR_GRAY2RGB)
 
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
 
-            landmarker.detect_async(mp_image, int(frame_timestamp_ms))
-            
-            frame_timestamp_ms += 200
+            # Only process a new frame if the previous one has been processed
+            if not processor.processing:
+                processor.processing = True  # Set the flag to indicate processing has started
+                frame_timestamp_ms = int(time.time() * 1000)  # Use current timestamp
+                landmarker.detect_async(mp_image, frame_timestamp_ms)
+
             cam.releaseFrame(frame)
-            # Check if there is a new result to display
+
+            # Display the results if available
             if processor.result is not None:
                 with processor.lock:
                     result = processor.result
                     output_image = processor.output_image
                     processor.result = None  # Reset to indicate we've processed this result
 
-                print('Pose landmarker result:', result)
                 annotated_image = draw_landmarks_on_image(output_image.numpy_view(), result)
                 cv2.imshow("Annotated Image", cv2.cvtColor(annotated_image, cv2.COLOR_RGB2BGR))
+
                 if result.segmentation_masks:
                     segmentation_mask = result.segmentation_masks[0].numpy_view()
                     visualized_mask = np.repeat(segmentation_mask[:, :, np.newaxis], 3, axis=2) * 255
@@ -131,6 +126,7 @@ def main():
             key = cv2.waitKey(1)
             if key == ord('q'):
                 break
+
     cam.stop()
     cam.close()
     cv2.destroyAllWindows()
