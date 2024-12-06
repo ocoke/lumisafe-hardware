@@ -82,6 +82,8 @@ def main():
     
     with PoseLandmarker.create_from_options(options) as landmarker:
         while True:
+            while cam.poll():
+                cam.read()
             frame = cam.requestFrame(200)
 
             if frame is None or not isinstance(frame, ac.DepthData):
