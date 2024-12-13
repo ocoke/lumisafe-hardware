@@ -1,0 +1,10 @@
+[Unit]
+Description=Wi-Fi Manager
+After=network.target
+
+[Service]
+ExecStart=/path/to/wifi_manager.sh
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
