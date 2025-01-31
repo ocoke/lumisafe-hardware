@@ -66,11 +66,11 @@ def main():
     cfg_path = None
     black_color = (0, 0, 0)
     white_color = (255, 255, 255)
-    ret = cam.open(ac.TOFConnect.CSI, 0)
+    ret = cam.open(ac.Connection.CSI, 0)
 
-    ret = cam.start(ac.TOFOutput.DEPTH)
+    ret = cam.start(ac.FrameType.DEPTH)
 
-    r = cam.getControl(ac.TOFControl.RANGE)
+    r = cam.getControl(ac.Control.RANGE)
 
     processor = PoseLandmarkerProcessor()
     options = PoseLandmarkerOptions(
