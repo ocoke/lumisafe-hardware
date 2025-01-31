@@ -61,6 +61,19 @@ class PoseLandmarkerProcessor:
             self.output_image = output_image
             self.processing = False  # Reset the flag when processing is done
 
+
+def calc_depth_mean(point_x, point_y, depth_buf):
+    if point_x >= 179 or point_x <= 0 or point_y >= 179 or point_y <= 0:
+        return
+    d = 10
+    points = [
+        depth_buf[point_x - d][point_y - d], depth_buf[point_x][point_y - d], depth_buf[point_x + d][point_y - d],
+        depth_buf[point_x - d][point_y ], depth_buf[point_x][point_y], depth_buf[point_x + d][point_y],
+        depth_buf[point_x - d][point_y + d], depth_buf[point_x][point_y + d], depth_buf[point_x + d][point_y + d]
+    ]
+
+    return sum(points)/9
+
 def main():
     cam = ac.ArducamCamera()
     cfg_path = None
@@ -78,6 +91,7 @@ def main():
         running_mode=VisionRunningMode.LIVE_STREAM,
         result_callback=processor.process_result)
 
+    # log = 0
     with PoseLandmarker.create_from_options(options) as landmarker:
         while True:
             # Discard any frames currently in the buffer
@@ -93,12 +107,27 @@ def main():
                 continue
 
             depth_buf = frame.getDepthData()
+            # if log % 30 == 0:
+            #     # print([
+                    
+            #     # ])
+            #     print([calc_depth_mean(30, 30, depth_buf), calc_depth_mean(90, 30, depth_buf), calc_depth_mean(150, 30, depth_buf),])
+            #     print([calc_depth_mean(30, 90, depth_buf), calc_depth_mean(90, 90, depth_buf), calc_depth_mean(150, 90, depth_buf),])
+            #     print([calc_depth_mean(30, 150, depth_buf), calc_depth_mean(90, 150, depth_buf), calc_depth_mean(150, 150, depth_buf),])
+            #     print("-----")
+            #     # log = False
+            #     log += 1
+            # else:
+            #     log += 1
             confidence_buf = frame.getConfidenceData()
 
             result_image = (depth_buf * (255.0 / r)).astype(np.uint8)
+            # rgb_frame = result_image
             rgb_frame = cv2.cvtColor(result_image, cv2.COLOR_GRAY2RGB)
+            # rgb_frame = cv2.applyColorMap(rgb_frame, cv2.COLORMAP_RAINBOW)
+            rotated_frame = cv2.rotate(rgb_frame, cv2.ROTATE_180)
 
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rotated_frame)
 
             # Only process a new frame if the previous one has been processed
             if not processor.processing:
