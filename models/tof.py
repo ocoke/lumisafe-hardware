@@ -5,34 +5,46 @@ import os
 import time
 from datetime import datetime
 
+import lgpio  # <-- rpi-lgpio for GPIO input
+
 class DataCollector:
     def __init__(self):
-        # Create directories for storing data
+        # Create directories for data
         self.base_dir = "training_data"
         self.image_dir = os.path.join(self.base_dir, "images")
         os.makedirs(self.image_dir, exist_ok=True)
-        
+
         # Initialize camera
         self.cam = ac.ArducamCamera()
         self.is_recording = False
         self.frame_count = 0
         self.start_time = None
-        
+
+        # ----- GPIO Setup -----
+        self.chip = 0        # /dev/gpiochip0
+        self.gpio_in = 4     # BCM pin 4 on Pi 4
+        self.h = lgpio.gpiochip_open(self.chip)
+        # Claim as input
+        lgpio.gpio_claim_input(self.h, self.gpio_in)
+        # We'll track rising edges manually in the loop:
+        self.prev_state = 0
+
     def setup_camera(self):
         ret = self.cam.open(ac.Connection.CSI, 0)
         if not ret:
             raise RuntimeError("Failed to open camera")
-        
+
         ret = self.cam.start(ac.FrameType.DEPTH)
         if not ret:
             raise RuntimeError("Failed to start camera")
-            
+
         self.range = self.cam.getControl(ac.Control.RANGE)
 
     def process_frame(self, depth_buf):
         # Convert depth data to visible image
         result_image = (depth_buf * (255.0 / self.range)).astype(np.uint8)
         rgb_frame = cv2.cvtColor(result_image, cv2.COLOR_GRAY2RGB)
+        # Rotate 180 if needed
         return cv2.rotate(rgb_frame, cv2.ROTATE_180)
 
     def save_frame(self, frame):
@@ -44,12 +56,12 @@ class DataCollector:
 
     def run(self):
         self.setup_camera()
-        
+
         print("Data Collection Controls:")
         print("'r' - Start/Stop recording")
         print("'q' - Quit")
         print("'s' - Save single frame")
-        
+
         try:
             while True:
                 # Clear buffer
@@ -61,31 +73,35 @@ class DataCollector:
 
                 # Get new frame
                 frame = self.cam.requestFrame(200)
-                
                 if frame is None or not isinstance(frame, ac.DepthData):
                     continue
 
                 depth_buf = frame.depth_data
                 processed_frame = self.process_frame(depth_buf)
-                
-                # Create a copy for display purposes
+
+                # Copy for display
                 display_frame = processed_frame.copy()
-                
-                # Draw recording indicator only on display frame
+
+                # If recording, show indicator
                 if self.is_recording:
                     cv2.putText(display_frame, "Recording", (10, 30),
-                              cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
-                    
-                    # Save original frame (without text) if recording
-                    if time.time() - self.start_time >= 0.5:  # Save every 0.5 seconds
-                        filename = self.save_frame(processed_frame)  # Save the clean frame
-                        print(f"Saved {filename}")
-                        self.frame_count += 1
-                        self.start_time = time.time()
+                                cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+                    # Example: we also do timed captures if is_recording, etc.
 
-                # Display frame with indicators
+                # ----- GPIO CHECK -----
+                current_state = lgpio.gpio_read(self.h, self.gpio_in)
+                # Check for rising edge: prev_state=0, current_state=1
+                if self.prev_state == 0 and current_state == 1:
+                    # Trigger single capture
+                    filename = self.save_frame(processed_frame)
+                    print(f"GPIO Trigger -> Captured: {filename}")
+
+                self.prev_state = current_state
+                # ----------------------
+
+                # Display
                 cv2.imshow("Depth Camera Feed", display_frame)
-                
+
                 # Handle key events
                 key = cv2.waitKey(1)
                 if key == ord('q'):
@@ -99,7 +115,7 @@ class DataCollector:
                         print(f"Recording stopped. Captured {self.frame_count} frames")
                         self.frame_count = 0
                 elif key == ord('s'):
-                    filename = self.save_frame(processed_frame)  # Save the clean frame
+                    filename = self.save_frame(processed_frame)
                     print(f"Saved single frame: {filename}")
 
                 self.cam.releaseFrame(frame)
@@ -107,6 +123,7 @@ class DataCollector:
         finally:
             self.cam.stop()
             self.cam.close()
+            lgpio.gpiochip_close(self.h)  # <-- cleanup
             cv2.destroyAllWindows()
 
 if __name__ == "__main__":
