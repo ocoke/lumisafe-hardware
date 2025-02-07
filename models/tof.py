@@ -20,6 +20,7 @@ class DataCollector:
         
     def setup_camera(self):
         ret = self.cam.open(ac.Connection.CSI, 0)
+        self.cam.setControl(ac.Control.RANGE, 4)
         if not ret:
             raise RuntimeError("Failed to open camera")
         
