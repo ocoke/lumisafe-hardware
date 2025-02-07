@@ -4,9 +4,14 @@ import numpy as np
 import os
 import time
 from datetime import datetime
+from uploader import get_latest_image, upload_image
 
 import lgpio  # <-- rpi-lgpio for GPIO input
 
+last_uploaded_path = None
+last_uploaded_mtime = 0
+CHECK_INTERVAL = 10
+FOLDER = "training_data/images"
 class DataCollector:
     def __init__(self):
         # Create directories for data
@@ -48,7 +53,7 @@ class DataCollector:
         return cv2.rotate(rgb_frame, cv2.ROTATE_180)
 
     def save_frame(self, frame):
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"frame_{timestamp}.png"
         filepath = os.path.join(self.image_dir, filename)
         cv2.imwrite(filepath, frame)
@@ -95,6 +100,16 @@ class DataCollector:
                     # Trigger single capture
                     filename = self.save_frame(processed_frame)
                     print(f"GPIO Trigger -> Captured: {filename}")
+                    latest_image = get_latest_image(FOLDER)
+                    if latest_image:
+                        mtime = os.path.getmtime(latest_image)
+                        if latest_image != last_uploaded_path and mtime > last_uploaded_mtime + 600:
+                            print(f"Found new image: {latest_image}")
+                            upload_image(latest_image, "/upload_tof")
+                            last_uploaded_path = latest_image
+                            last_uploaded_mtime = mtime
+                        else:
+                            print("No new image to upload.")
 
                 self.prev_state = current_state
                 # ----------------------
