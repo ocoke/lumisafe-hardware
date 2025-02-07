@@ -62,7 +62,7 @@ class DataCollector:
 
     def run(self):
         self.setup_camera()
-
+        global last_uploaded_path, last_uploaded_mtime
         print("Data Collection Controls:")
         print("'r' - Start/Stop recording")
         print("'q' - Quit")
