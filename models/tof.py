@@ -19,15 +19,15 @@ class DataCollector:
         self.start_time = None
         
     def setup_camera(self):
-        ret = self.cam.open(ac.TOFConnect.CSI, 0)
+        ret = self.cam.open(ac.Connection.CSI, 0)
         if not ret:
             raise RuntimeError("Failed to open camera")
         
-        ret = self.cam.start(ac.TOFOutput.DEPTH)
+        ret = self.cam.start(ac.FrameType.DEPTH)
         if not ret:
             raise RuntimeError("Failed to start camera")
             
-        self.range = self.cam.getControl(ac.TOFControl.RANGE)
+        self.range = self.cam.getControl(ac.Control.RANGE)
 
     def process_frame(self, depth_buf):
         # Convert depth data to visible image
@@ -65,7 +65,7 @@ class DataCollector:
                 if frame is None or not isinstance(frame, ac.DepthData):
                     continue
 
-                depth_buf = frame.getDepthData()
+                depth_buf = frame.depth_data
                 processed_frame = self.process_frame(depth_buf)
                 
                 # Create a copy for display purposes
