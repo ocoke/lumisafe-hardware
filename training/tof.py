@@ -4,7 +4,7 @@ import numpy as np
 import os
 import time
 from datetime import datetime
-from uploader import get_latest_image, upload_image
+from training.uploader import get_latest_image, upload_image
 
 import lgpio  # <-- rpi-lgpio for GPIO input
 

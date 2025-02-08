@@ -24,7 +24,7 @@ def upload_image(image_path: str, upload_s: str) -> None:
     """
     Reads the image file, encodes it in base64, and uploads it via a POST request.
     """
-    upload_url = "https://lumisafe-capture.deno.dev" + upload_s
+    upload_url = "https://lumisafe-capture-test-workers.junx.me" + upload_s
     try:
         with open(image_path, "rb") as f:
             img_data = f.read()
