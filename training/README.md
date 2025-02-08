@@ -3,7 +3,11 @@
 ## Getting Started
 
 1. Open a terminal and navigate to this folder:
-   > cd training
+
+```bash
+cd training
+```
+
 2. Make sure you have installed Python, OpenCV, MediaPipe, and rpi-lgpio.
 3. Verify your camera and GPIO connections.
 
