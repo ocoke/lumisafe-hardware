@@ -11,12 +11,12 @@ import lgpio  # <-- rpi-lgpio for GPIO input
 last_uploaded_path = None
 last_uploaded_mtime = 0
 CHECK_INTERVAL = 10
-FOLDER = "training_data/images"
+FOLDER = "training_data/tof_images"
 class DataCollector:
     def __init__(self):
         # Create directories for data
         self.base_dir = "training_data"
-        self.image_dir = os.path.join(self.base_dir, "images")
+        self.image_dir = os.path.join(self.base_dir, "tof_images")
         os.makedirs(self.image_dir, exist_ok=True)
 
         # Initialize camera
