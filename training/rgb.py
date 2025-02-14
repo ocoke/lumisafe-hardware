@@ -15,6 +15,8 @@ from mediapipe.framework.formats import landmark_pb2
 
 import lgpio  # <-- Use rpi-lgpio
 
+from uploader import upload_image
+
 mp_pose = mp.solutions.pose
 mp_drawing = mp.solutions.drawing_utils
 mp_drawing_styles = mp.solutions.drawing_styles
@@ -170,7 +172,7 @@ def run(model: str, num_poses: int,
                         json.dump(annotation, f)
                     
                     # Upload image if new (600 seconds interval) using uploader.upload_image
-                    from training.uploader import upload_image
+                    
                     global last_uploaded_rgb_path, last_uploaded_rgb_mtime
                     mtime = os.path.getmtime(image_path)
                     if (last_uploaded_rgb_path != image_path and 
