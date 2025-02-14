@@ -176,7 +176,7 @@ def run(model: str, num_poses: int,
                     global last_uploaded_rgb_path, last_uploaded_rgb_mtime
                     mtime = os.path.getmtime(image_path)
                     if (last_uploaded_rgb_path != image_path and 
-                            mtime > last_uploaded_rgb_mtime + 600):
+                            mtime > last_uploaded_rgb_mtime + 60):
                         print(f"New RGB image found: {image_path}")
                         upload_image(image_path, "/upload_rgb")
                         last_uploaded_rgb_path = image_path

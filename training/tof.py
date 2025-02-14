@@ -104,7 +104,7 @@ class DataCollector:
                     latest_image = get_latest_image(FOLDER)
                     if latest_image:
                         mtime = os.path.getmtime(latest_image)
-                        if latest_image != last_uploaded_path and mtime > last_uploaded_mtime + 600:
+                        if latest_image != last_uploaded_path and mtime > last_uploaded_mtime + 60:
                             print(f"Found new image: {latest_image}")
                             upload_image(latest_image, "/upload_tof")
                             last_uploaded_path = latest_image
