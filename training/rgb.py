@@ -1,6 +1,9 @@
 import argparse
 import sys
 import time
+import json
+from datetime import datetime
+import os
 
 import cv2
 import mediapipe as mp
@@ -20,6 +23,10 @@ mp_drawing_styles = mp.solutions.drawing_styles
 COUNTER, FPS = 0, 0
 START_TIME = time.time()
 DETECTION_RESULT = None
+
+# Global variables for RGB uploads
+last_uploaded_rgb_path = None
+last_uploaded_rgb_mtime = 0
 
 # ----- GPIO SETUP (rpi-lgpio) -----
 CHIP = 0           # This typically corresponds to /dev/gpiochip0
@@ -45,6 +52,10 @@ def run(model: str, num_poses: int,
     cap = cv2.VideoCapture(camera_id)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+
+    # Create directories for annotation and image storage
+    os.makedirs("training_data/annotations", exist_ok=True)
+    os.makedirs("training_data/rgb_images", exist_ok=True)
 
     # Visualization parameters
     row_size = 50  # pixels
@@ -88,6 +99,18 @@ def run(model: str, num_poses: int,
             sys.exit('ERROR: Unable to read from webcam. Check camera settings.')
 
         image = cv2.flip(image, 1)
+        # Crop image to center with a 4:3 ratio
+        h_img, w_img = image.shape[:2]
+        target_ratio = 4/3
+        current_ratio = w_img / h_img
+        if current_ratio > target_ratio:
+            new_width = int(h_img * target_ratio)
+            x_offset = (w_img - new_width) // 2
+            image = image[:, x_offset:x_offset+new_width]
+        elif current_ratio < target_ratio:
+            new_height = int(w_img / target_ratio)
+            y_offset = (h_img - new_height) // 2
+            image = image[y_offset:y_offset+new_height, :]
         # Convert the image from BGR to RGB as required by the TFLite model.
         rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_image)
@@ -112,18 +135,53 @@ def run(model: str, num_poses: int,
                     lgpio.gpio_write(h, OUTPUT_PIN, 0)  # Set LOW
                     last_trigger_time = current_time
 
-            # Draw landmarks
-            for pose_landmarks in DETECTION_RESULT.pose_landmarks:
-                pose_landmarks_proto = landmark_pb2.NormalizedLandmarkList()
-                pose_landmarks_proto.landmark.extend([
-                    landmark_pb2.NormalizedLandmark(x=landmark.x, y=landmark.y, z=landmark.z)
-                    for landmark in pose_landmarks
-                ])
-                mp_drawing.draw_landmarks(
-                    image,
-                    pose_landmarks_proto,
-                    mp_pose.POSE_CONNECTIONS,
-                    mp_drawing_styles.get_default_pose_landmarks_style())
+                    # Draw landmarks
+                    for pose_landmarks in DETECTION_RESULT.pose_landmarks:
+                        pose_landmarks_proto = landmark_pb2.NormalizedLandmarkList()
+                        pose_landmarks_proto.landmark.extend([
+                            landmark_pb2.NormalizedLandmark(x=landmark.x, y=landmark.y, z=landmark.z)
+                            for landmark in pose_landmarks
+                        ])
+                        mp_drawing.draw_landmarks(
+                            image,
+                            pose_landmarks_proto,
+                            mp_pose.POSE_CONNECTIONS,
+                            mp_drawing_styles.get_default_pose_landmarks_style())
+
+                    # ----- SAVE ANNOTATION & IMAGE -----
+                    # Generate timestamp-based filename
+                    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    image_filename = f"frame_{timestamp}.png"
+                    annotation_filename = f"frame_{timestamp}.json"
+                    image_path = os.path.join("training_data/rgb_images", image_filename)
+                    annotation_path = os.path.join("training_data/annotations", annotation_filename)
+                    
+                    # Save the RGB image (with drawn landmarks)
+                    cv2.imwrite(image_path, image)
+                    
+                    # Convert pose landmarks to a JSON-serializable dict
+                    annotation = {"pose_landmarks": []}
+                    for pose in DETECTION_RESULT.pose_landmarks:
+                        landmarks = []
+                        for lm in pose:
+                            landmarks.append({"x": lm.x, "y": lm.y, "z": lm.z})
+                        annotation["pose_landmarks"].append(landmarks)
+                    with open(annotation_path, "w") as f:
+                        json.dump(annotation, f)
+                    
+                    # Upload image if new (600 seconds interval) using uploader.upload_image
+                    from training.uploader import upload_image
+                    global last_uploaded_rgb_path, last_uploaded_rgb_mtime
+                    mtime = os.path.getmtime(image_path)
+                    if (last_uploaded_rgb_path != image_path and 
+                            mtime > last_uploaded_rgb_mtime + 600):
+                        print(f"New RGB image found: {image_path}")
+                        upload_image(image_path, "/upload_rgb")
+                        last_uploaded_rgb_path = image_path
+                        last_uploaded_rgb_mtime = mtime
+                    else:
+                        print("No new RGB image to upload.")
+                    # ---------------------------------
 
         # (Optional) Overlay segmentation masks
         if output_segmentation_masks and DETECTION_RESULT:
