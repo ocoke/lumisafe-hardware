@@ -99,6 +99,7 @@ class DataCollector:
                 # Check for rising edge: prev_state=0, current_state=1
                 if self.prev_state == 0 and current_state == 1:
                     # Trigger single capture
+                    time.sleep(0.1)
                     filename = self.save_frame(processed_frame)
                     print(f"GPIO Trigger -> Captured: {filename}")
                     latest_image = get_latest_image(FOLDER)
