@@ -133,7 +133,7 @@ def run(model: str, num_poses: int,
                 if current_time - last_trigger_time >= trigger_interval:
                     # Pulse the GPIO
                     lgpio.gpio_write(h, OUTPUT_PIN, 1)  # Set HIGH
-                    time.sleep(0.05)  # short pulse of 50ms
+                    time.sleep(0.2)  # short pulse of 200ms
                     lgpio.gpio_write(h, OUTPUT_PIN, 0)  # Set LOW
                     last_trigger_time = current_time
 
