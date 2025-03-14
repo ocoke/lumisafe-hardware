@@ -3,4 +3,5 @@
 .DS_Store
 .device
 __pycache__
+training_data/
 .device.key
