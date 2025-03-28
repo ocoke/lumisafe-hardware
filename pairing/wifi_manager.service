@@ -1,10 +1,12 @@
 [Unit]
-Description=Wi-Fi Manager
-After=network.target
+Description=Custom Wi-Fi Manager Script
+After=network-pre.target systemd-user-sessions.service
+# Before=network.target # Maybe run before standard networking attempts
 
 [Service]
-ExecStart=/path/to/wifi_manager.sh
-Restart=always
+Type=oneshot # Since the script should run once per boot
+ExecStart=/home/junyu/lumisafe-hardware/pairing/wifi_manager.sh
+RemainAfterExit=yes # Useful for oneshot
 
 [Install]
 WantedBy=multi-user.target
