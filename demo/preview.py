@@ -22,7 +22,7 @@ mp_drawing_styles = mp.solutions.drawing_styles
 class RealtimePoseEstimatorMediaPipe:
     def __init__(self):
         self.cam = ac.ArducamCamera()
-        self.range = float(CAMERA_RANGE) # Ensure range is float
+        self.range = float(CAMERA_RANGE) # Ensure range is float (in meters)
         # Initialize MediaPipe Pose
         self.pose = mp_pose.Pose(
             static_image_mode=False, # Process video stream
@@ -34,55 +34,70 @@ class RealtimePoseEstimatorMediaPipe:
         print(f"MediaPipe Pose initialized with complexity={MODEL_COMPLEXITY}, "
               f"det_conf={MIN_DETECTION_CONFIDENCE}, track_conf={MIN_TRACKING_CONFIDENCE}")
 
-
     def setup_camera(self):
         print("Opening camera...")
-        # Using Connection.TOF for Arducam ToF cameras is often correct
-        ret = self.cam.open(ac.Connection.TOF)
-        if not ret:
-            # Fallback or specific type if TOF doesn't work
-            print("Failed to open with Connection.TOF, trying CSI...")
-            ret = self.cam.open(ac.Connection.CSI, 0)
-            if not ret:
-             raise RuntimeError("Failed to open camera with TOF or CSI connection.")
+        # Using Connection.CSI as per the working example.
+        # The '0' is typically the camera index or a device identifier.
+        ret_open = self.cam.open(ac.Connection.CSI, 0) 
+        
+        # Arducam SDK: 0 means success, non-zero is an error code.
+        if ret_open != 0: 
+            raise RuntimeError(f"Failed to open camera with CSI connection (error code: {ret_open}).")
+        print("Successfully opened camera with Connection.CSI.")
 
-        # Attempt to set range. Note: Some ToF cameras might have fixed ranges
-        # or specific control methods not covered by the generic setControl.
+        # --- Attempt to set and verify camera range ---
+        # self.range is currently in meters (e.g., 4.0 from CAMERA_RANGE)
+        # Arducam SDK's RANGE control likely expects millimeters.
         try:
-            self.cam.setControl(ac.Control.RANGE, int(self.range))
-            # Verify the range if possible
-            current_range_setting = self.cam.getControl(ac.Control.RANGE)
-            print(f"Attempted to set camera range to {int(self.range)}m. Current setting: {current_range_setting}")
-            # Update self.range based on actual setting if needed, ensure it's float
-            self.range = float(current_range_setting) if current_range_setting > 0 else self.range
+            desired_range_mm = int(self.range * 1000) 
+            self.cam.setControl(ac.Control.RANGE, desired_range_mm)
+            
+            # Verify the range. Assume getControl returns the value in the same unit it was set (mm).
+            current_range_setting_mm = self.cam.getControl(ac.Control.RANGE)
+            print(f"Attempted to set camera range to {desired_range_mm}mm. Current SDK setting: {current_range_setting_mm}mm")
+            
+            # Update self.range (which must be in meters for processing)
+            # based on actual SDK setting (assumed to be in mm).
+            if current_range_setting_mm > 0:
+                self.range = float(current_range_setting_mm / 1000.0)
+            # If setting failed or returned 0, self.range keeps its initial value from CAMERA_RANGE.
+            print(f"Using camera range for depth processing: {self.range}m")
 
         except Exception as e:
+            # This exception might occur if ac.Control.RANGE is not available for the specific camera,
+            # or if setControl/getControl fails for other reasons.
             print(f"Warning: Could not set/get camera range via standard controls: {e}")
-            print(f"Proceeding with assumed range: {self.range}m")
+            print(f"Proceeding with assumed range: {self.range}m (from CAMERA_RANGE). Ensure this matches camera's actual capabilities.")
 
-
-        ret = self.cam.start(ac.FrameType.DEPTH)
-        if not ret:
-            self.cam.close()
-            raise RuntimeError("Failed to start camera depth stream")
+        # --- Start camera depth stream ---
+        # cam.start() also typically returns 0 for success, non-zero for error.
+        ret_start = self.cam.start(ac.FrameType.DEPTH)
+        if ret_start != 0:
+            self.cam.close() # Ensure camera is closed if starting the stream fails after a successful open
+            raise RuntimeError(f"Failed to start camera depth stream (error code: {ret_start})")
+        
         print("Camera started successfully.")
 
-
     def process_camera_frame(self, depth_buf):
-        # 1. Normalize Depth: Convert depth data (often floats in meters) to 0-255 range
-        # Clamp values to the effective range to avoid extreme highs/lows affecting normalization
+        # 1. Normalize Depth: Convert depth data to 0-255 range
+        # depth_buf is assumed to be in meters from the Arducam SDK for ToF cameras.
+        # self.range is in meters.
+        
+        # Clamp values to the effective range (0 to self.range meters)
         depth_buf_clamped = np.clip(depth_buf, 0.0, self.range)
-        # Check if range is valid before division
+        
+        # Normalize to 0-255
         if self.range > 0:
             depth_normalized = (depth_buf_clamped / self.range) * 255.0
         else:
-             # Handle zero range case (e.g., fallback normalization or default image)
-             depth_normalized = depth_buf_clamped * (255.0 / 4.0) # Assume 4m range if actual is 0/invalid
+            # Fallback if range is zero (should not happen with proper setup)
+            # Assuming a default range (e.g., 4m) for normalization to prevent division by zero
+            print("Warning: Camera range is zero. Using default 4.0m for depth normalization.")
+            depth_normalized = (depth_buf_clamped / 4.0) * 255.0 
 
         depth_normalized = depth_normalized.astype(np.uint8)
 
         # 2. Convert to BGR: Create a 3-channel image for visualization and MediaPipe input
-        # MediaPipe expects RGB, but OpenCV drawing works best on BGR. We'll convert later.
         bgr_frame = cv2.cvtColor(depth_normalized, cv2.COLOR_GRAY2BGR)
 
         # 3. Rotate if needed
@@ -108,17 +123,17 @@ class RealtimePoseEstimatorMediaPipe:
 
                 # Ensure it's depth data
                 if not isinstance(frame_data, ac.DepthData):
-                     self.cam.releaseFrame(frame_data)
-                     continue
+                    self.cam.releaseFrame(frame_data)
+                    continue
 
                 # --- Get Depth Data ---
-                # Assuming depth_data gives a NumPy array of depth values (e.g., in meters)
-                depth_buf = frame_data.depth_data
+                # depth_data from Arducam ToF is typically a NumPy array of depth values in meters.
+                depth_buf = frame_data.depth_data 
                 if depth_buf is None or depth_buf.size == 0:
-                     print("Warning: Received empty depth buffer.")
-                     self.cam.releaseFrame(frame_data)
-                     continue
-
+                    print("Warning: Received empty depth buffer.")
+                    self.cam.releaseFrame(frame_data)
+                    continue
+                
                 # --- Process for Visualization & MediaPipe ---
                 bgr_frame = self.process_camera_frame(depth_buf)
                 if bgr_frame is None or bgr_frame.size == 0:
@@ -127,21 +142,16 @@ class RealtimePoseEstimatorMediaPipe:
                     continue
 
                 # --- Prepare Frame for MediaPipe ---
-                # Convert BGR to RGB
                 rgb_frame = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
-                # To improve performance, optionally mark the image as not writeable to
-                # pass by reference.
-                rgb_frame.flags.writeable = False
+                rgb_frame.flags.writeable = False # Performance optimization
 
                 # --- Run MediaPipe Inference ---
                 results = self.pose.process(rgb_frame)
 
                 # --- Draw Landmarks ---
-                # Make the frame writeable again for drawing
-                rgb_frame.flags.writeable = True
-                # We draw on the BGR frame because mp_drawing expects BGR order by default
-                # (though it can be configured). Drawing on the original BGR avoids extra conversion.
-                annotated_frame = bgr_frame.copy() # Draw on a copy
+                rgb_frame.flags.writeable = True # Make writeable for drawing
+                # We draw on the BGR frame as mp_drawing often defaults to BGR.
+                annotated_frame = bgr_frame.copy() 
                 if results.pose_landmarks:
                     mp_drawing.draw_landmarks(
                         image=annotated_frame,
@@ -151,12 +161,12 @@ class RealtimePoseEstimatorMediaPipe:
 
                 # --- Calculate and Display FPS ---
                 curr_time = time.time()
-                fps = 1 / (curr_time - prev_time)
+                if prev_time > 0: # Avoid division by zero on first frame
+                    fps = 1 / (curr_time - prev_time)
+                    cv2.putText(annotated_frame, f"FPS: {int(fps)}", (10, 30),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
                 prev_time = curr_time
-                cv2.putText(annotated_frame, f"FPS: {int(fps)}", (10, 30),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
-
-
+                
                 # --- Display ---
                 cv2.imshow("Real-time ToF MediaPipe Pose Estimation", annotated_frame)
 
@@ -173,9 +183,11 @@ class RealtimePoseEstimatorMediaPipe:
             traceback.print_exc() # Print detailed traceback
         finally:
             print("Stopping camera and cleaning up...")
-            self.pose.close() # Release MediaPipe resources
-            self.cam.stop()
-            self.cam.close()
+            if hasattr(self, 'pose') and self.pose:
+                self.pose.close() # Release MediaPipe resources
+            if hasattr(self, 'cam'):
+                self.cam.stop()
+                self.cam.close()
             cv2.destroyAllWindows()
             print("Cleanup complete.")
 
@@ -185,7 +197,7 @@ if __name__ == "__main__":
         estimator = RealtimePoseEstimatorMediaPipe()
         estimator.run()
     except RuntimeError as e:
-        print(f"Initialization failed: {e}")
+        print(f"Initialization or runtime failed: {e}")
     except Exception as e:
         print(f"An unexpected error occurred: {e}")
         import traceback
