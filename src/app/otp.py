@@ -1,38 +1,38 @@
-# Request an OTP from `/device/otp`
+"""Request OTP codes from the Lumisafe backend."""
+from __future__ import annotations
 
-import hashlib, time, requests
+import hashlib
+import time
+
+import requests
 
 
 def requestOTP(auth: str, deviceId: str, apiUrl: str) -> str:
-
-    # get timestamp in ms
     timestamp = int(time.time() * 1000)
-
-    hashText = hashlib.sha256()
-    
-    authText = auth + str(timestamp + 300) + deviceId
-
-    authText = authText.encode('utf-8')
-
-    hashText.update(authText)
-
-    authKey = hashText.hexdigest()
+    hash_text = hashlib.sha256()
+    auth_text = (auth + str(timestamp + 300) + deviceId).encode("utf-8")
+    hash_text.update(auth_text)
+    authKey = hash_text.hexdigest()
 
     endpoint = apiUrl + "/device/otp"
+    response = requests.get(
+        endpoint,
+        params={
+            "auth": authKey,
+            "deviceId": deviceId,
+            "timestamp": str(timestamp),
+        },
+        headers={
+            "User-Agent": "Lumisafe/Client",
+        },
+        timeout=30,
+    )
 
-    # GET request to the endpoint
+    if response.status_code != 200:
+        raise RuntimeError(f"Failed to request OTP: {response.status_code} - {response.text}")
 
-    response = requests.get(endpoint, params={
-        "auth": authKey,
-        "deviceId": deviceId,
-        "timestamp": str(timestamp),
-    }, headers= {
-        "User-Agent": "Lumisafe/Client"
-    })
+    res = response.json()
+    if res.get("code") != 200:
+        raise RuntimeError(f"Failed to request OTP: {res.get('message')}")
 
-    if response.status_code == 200:
-        res = response.json()
-        if res['code'] == 200:
-            return res['data']['otp']
-    else:
-        raise Exception(f"Failed to request OTP: {response.status_code} - {response.text}")
+    return res["data"]["otp"]
