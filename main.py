@@ -23,6 +23,33 @@ DEVICE_FILE = Path(".device")
 DEVICE_KEY_FILE = Path(".device.key")
 
 
+def write_secret_file(path: Path, value: str, console: Console) -> None:
+    """Persist a secret value with restrictive permissions."""
+
+    path.write_text(value, encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except PermissionError:
+        console.log(
+            f"[yellow]Failed to tighten permissions for {path}. Please restrict access manually.[/yellow]"
+        )
+
+
+def validate_secret_file(path: Path, console: Console) -> None:
+    """Warn if the secret file permissions are too permissive."""
+
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        return
+
+    if mode != 0o600:
+        console.log(
+            f"[yellow]The secret file {path} has permissions {oct(mode)}; expected 0o600."
+            " Restrict access to protect the device key.[/yellow]"
+        )
+
+
 def get_env(name: str, *, required: bool = False, default: Optional[str] = None) -> str:
     value = os.getenv(name, default)
     if required and (value is None or value == ""):
@@ -76,12 +103,13 @@ def ensure_binding(
 
         console.log("Device bound successfully.")
         device_key = str(bind_data["deviceKey"])
-        DEVICE_KEY_FILE.write_text(device_key, encoding="utf-8")
+        write_secret_file(DEVICE_KEY_FILE, device_key, console)
         console.log("Stored device key for future sessions.")
         token_value = str(bind_data["token"])
         return token_value, device_key
 
     console.log("Device is already bound to a user.")
+    validate_secret_file(DEVICE_KEY_FILE, console)
     device_key = DEVICE_KEY_FILE.read_text(encoding="utf-8").strip()
     if not device_key:
         raise RuntimeError("Device key file is empty. Please re-bind the device.")
