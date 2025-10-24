@@ -41,10 +41,28 @@ class FallDetector:
         stacked = np.stack([frame.keypoints for frame in self.buffer], axis=0)
         return stacked.astype(np.float32)
 
-    def detect(self) -> Optional[FallDetectionResult]:
-        """Placeholder for the actual fall detection inference."""
-        if not self.is_ready():
+    def detect(self, sequence: Optional[np.ndarray] = None) -> Optional[FallDetectionResult]:
+        """Run the fall classifier on the buffered poses or an explicit sequence.
+
+        Parameters
+        ----------
+        sequence:
+            Optional ``np.ndarray`` shaped ``(T, K, 2)`` containing the
+            chronological pose keypoints to score.  When omitted the method
+            falls back to the internally buffered poses and therefore requires
+            :meth:`is_ready` to return ``True`` first.
+        """
+
+        if sequence is None:
+            if not self.is_ready():
+                return None
+            sequence = self.as_numpy()
+
+        if sequence.size == 0:
             return None
 
-        # Future work: run fall detection model here.
+        if sequence.ndim != 3 or sequence.shape[-1] != 2:
+            raise ValueError("Expected sequence shaped (T, K, 2) for fall detection")
+
+        # Future work: run fall detection model here using ``sequence``.
         return None
