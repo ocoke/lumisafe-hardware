@@ -4,10 +4,10 @@ from __future__ import annotations
 from typing import Optional
 
 from src.app.fall import FallDetectionResult
+import requests
 
 
 class NotificationDispatcher:
-    """Placeholder responsible for pushing alerts to the Lumisafe API."""
 
     def __init__(self, endpoint: str, device_id: str) -> None:
         self.endpoint = endpoint
@@ -18,7 +18,7 @@ class NotificationDispatcher:
         detection: FallDetectionResult,
         *,
         token: Optional[str] = None,
-    ) -> None:
+    ) -> bool:
         """Placeholder hook to emit alerts when a fall is confirmed.
 
         Parameters
@@ -36,6 +36,25 @@ class NotificationDispatcher:
         if not detection.triggered:
             return
 
-        # Future work: call the Lumisafe API (e.g. /auth/push/all) with the
-        # supplied token and the device context.
-        return None
+        endpoint = self.endpoint + "/auth/push/all" # push all for now
+
+        response = requests.post(
+            endpoint,
+            headers={
+                "User-Agent": "Lumisafe/Client",
+                "Authorization": f"Bearer {token}",
+            },
+            json={
+                "deviceId": self.device_id,
+                "timestamp": detection.metadata.timestamp,
+                "confidence": detection.confidence,
+            },
+            timeout=30,
+        )
+
+        if response.status_code != 200:
+            return False
+        elif response.json().get("code") != 200:
+            return False
+        
+        return True
