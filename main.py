@@ -16,7 +16,7 @@ import src.app.token as token
 from src.app.fall import FallDetector
 from src.app.notify import NotificationDispatcher
 from src.vision.pose import PoseEstimator, ToFStream
-
+from src.app.ping import ping as ping_server, update_uptime
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +210,7 @@ def run_pose_loop(
     fall_sequence_length = parse_int(get_env("FALL_SEQUENCE_LENGTH", default=str(fall_seq_default)), fall_seq_default)
 
     token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=str(55 * 60)), 55 * 60)
+    ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=str(5 * 60)), 5 * 60)
 
     console.log("Initializing pose estimator...")
     estimator = PoseEstimator(
@@ -266,6 +267,7 @@ def run_pose_loop(
     notifier = NotificationDispatcher(endpoint=endpoint, device_id=device_id)
 
     last_token_refresh = time.time()
+    last_ping = time.time()
     last_metrics_log = time.time()
     frame_counter = 0
     inference_total_ms = 0.0
@@ -323,6 +325,11 @@ def run_pose_loop(
                             "[yellow]Token refresh via device credentials also failed.[/yellow]"
                         )
                 last_token_refresh = now
+
+            if token_value and now - last_ping >= ping_interval_seconds:
+                if not ping_server(endpoint, token_value):
+                    console.log("[yellow]Heartbeat ping failed; will retry automatically.[/yellow]")
+                last_ping = now
     except KeyboardInterrupt:  # pragma: no cover - runtime exit
         console.log("Stopping runtime loop (Ctrl+C pressed).")
     finally:
@@ -347,6 +354,9 @@ def main() -> None:
         console.log(
             "[yellow]Token could not be acquired during startup. Continuing with limited functionality.[/yellow]"
         )
+
+    # update the system uptime on the server
+    update_uptime(device_id, endpoint, token_value)
 
     run_pose_loop(console, endpoint, device_id, device_key, token_value)
 
