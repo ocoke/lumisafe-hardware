@@ -474,6 +474,7 @@ class PoseFallClassifier:
     ) -> Tuple[bool, float]:
         """Return (triggered, probability) for a provided threshold."""
         prob = self.score(xy_240, kp_conf, present)
+        print(f"Fall probability: {prob:.4f} (threshold: {threshold:.4f})")
         return prob >= threshold, prob
 
 
