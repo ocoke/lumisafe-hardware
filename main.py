@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import time
 import uuid
@@ -15,6 +16,9 @@ import src.app.token as token
 from src.app.fall import FallDetector
 from src.app.notify import NotificationDispatcher
 from src.vision.pose import PoseEstimator, ToFStream
+
+
+logger = logging.getLogger(__name__)
 
 # Load environment variables from .env
 load_dotenv()
@@ -53,8 +57,10 @@ def validate_secret_file(path: Path, console: Console) -> None:
 def get_env(name: str, *, required: bool = False, default: Optional[str] = None) -> str:
     value = os.getenv(name, default)
     if required and (value is None or value == ""):
-        raise ValueError(f"{name} must be set in environment variables.")
-    return value or ""
+        logger.warning("Environment variable %s is not set; continuing with default.", name)
+    if value is None or value == "":
+        return default or ""
+    return value
 
 
 def ensure_device_id(console: Console) -> str:
@@ -81,42 +87,68 @@ def ensure_binding(
         console.log(
             "Please open Lumisafe App, 'Devices', and press the add button to enter the One-Time-Code to bind your device."
         )
+        otp_code: Optional[str] = None
+        attempts = 0
         with console.status("[bold green]Requesting an One-Time Code..."):
-            otp_code = requestOTP.requestOTP(auth_secret, device_id, endpoint)
-        console.log(f"Your One-Time-Code is: [bold]{otp_code}")
+            while otp_code is None and attempts < 5:
+                otp_code = requestOTP.requestOTP(auth_secret, device_id, endpoint)
+                if otp_code is None:
+                    attempts += 1
+                    console.log(
+                        f"[yellow]Failed to retrieve OTP (attempt {attempts}). Retrying shortly...[/yellow]"
+                    )
+                    time.sleep(3)
+
+        if otp_code is None:
+            console.log("[yellow]Unable to retrieve OTP after multiple attempts. Binding aborted.[/yellow]")
+            return "", ""
+
+        console.log(f"Your One-Time-Code is: [bold]{otp_code}[/bold]")
         input("Press Enter after you have entered the One-Time-Code in the app...")
 
-        attempts = 0
+        bind_attempts = 0
         bind_data: Optional[dict] = None
         with console.status("[bold green]Binding device..."):
-            while not bind_data:
-                try:
-                    bind_data = device.bindDevice(otp_code, device_type, endpoint)
-                except Exception as exc:  # pragma: no cover - interactive flow
-                    attempts += 1
-                    if attempts > 5:
-                        raise RuntimeError("Binding failed after multiple attempts.") from exc
-                    console.log(f"Binding failed ({exc}). Retrying...")
+            while bind_data is None and bind_attempts < 5:
+                bind_data = device.bindDevice(otp_code, device_type, endpoint)
+                if bind_data is None:
+                    bind_attempts += 1
+                    console.log(
+                        f"[yellow]Binding attempt {bind_attempts} failed. Retrying...[/yellow]"
+                    )
                     time.sleep(3)
-                else:
-                    break
+
+        if bind_data is None:
+            console.log("[yellow]Device binding failed after multiple attempts. Please retry later.[/yellow]")
+            return "", ""
 
         console.log("Device bound successfully.")
-        device_key = str(bind_data["deviceKey"])
-        write_secret_file(DEVICE_KEY_FILE, device_key, console)
-        console.log("Stored device key for future sessions.")
-        token_value = str(bind_data["token"])
+        device_key_value = bind_data.get("deviceKey") if isinstance(bind_data, dict) else ""
+        device_key = str(device_key_value) if device_key_value else ""
+        if device_key:
+            write_secret_file(DEVICE_KEY_FILE, device_key, console)
+            console.log("Stored device key for future sessions.")
+        else:
+            console.log("[yellow]Binding response missing device key; skipping persistence.[/yellow]")
+        token_raw = bind_data.get("token") if isinstance(bind_data, dict) else ""
+        token_value = str(token_raw) if token_raw else ""
         return token_value, device_key
 
     console.log("Device is already bound to a user.")
     validate_secret_file(DEVICE_KEY_FILE, console)
     device_key = DEVICE_KEY_FILE.read_text(encoding="utf-8").strip()
     if not device_key:
-        raise RuntimeError("Device key file is empty. Please re-bind the device.")
+        console.log("[yellow]Device key file is empty. Please re-bind the device.[/yellow]")
+        return "", ""
 
     with console.status("[bold green]Refreshing token from stored device key..."):
         token_value = token.getToken(device_id, device_key, endpoint)
-        return token_value, device_key
+
+    if not token_value:
+        console.log("[yellow]Failed to refresh token using stored device key.[/yellow]")
+        token_value = ""
+
+    return token_value, device_key
 
 
 def parse_float(value: str, default: float) -> float:
@@ -191,7 +223,15 @@ def run_pose_loop(
 
     console.log("Opening ToF stream...")
     stream = ToFStream(range_mm=range_mm, rotate_180=rotate)
-    stream.open()
+    if not getattr(estimator, "_model_ready", True):
+        console.log("[yellow]Pose estimator failed to initialize. Exiting pose loop.[/yellow]")
+        stream.close()
+        return
+
+    if not stream.open():
+        console.log("[yellow]Failed to open ToF stream. Pose loop will exit.[/yellow]")
+        stream.close()
+        return
     console.log("ToF stream started.")
 
     fall_detector = FallDetector(window_seconds=fall_window_seconds, target_fps=fall_target_fps)
@@ -242,17 +282,23 @@ def run_pose_loop(
                 last_metrics_log = now
 
             if now - last_token_refresh >= token_refresh_interval:
-                try:
-                    token_value = token.updateToken(token_value, endpoint)
+                refreshed = token.updateToken(token_value, endpoint) if token_value else None
+                if refreshed:
+                    token_value = refreshed
                     console.log("Token refreshed via /auth/token.")
-                except Exception as refresh_error:  # pragma: no cover - network dependent
+                else:
                     console.log(
-                        f"[yellow]Token refresh with existing JWT failed ({refresh_error}); retrying with device key.[/yellow]"
+                        "[yellow]Token refresh with existing JWT failed; retrying with device key.[/yellow]"
                     )
-                    token_value = token.getToken(device_id, device_key, endpoint)
-                    console.log("Token refreshed via /token using device credentials.")
-                finally:
-                    last_token_refresh = now
+                    refreshed = token.getToken(device_id, device_key, endpoint)
+                    if refreshed:
+                        token_value = refreshed
+                        console.log("Token refreshed via /token using device credentials.")
+                    else:
+                        console.log(
+                            "[yellow]Token refresh via device credentials also failed.[/yellow]"
+                        )
+                last_token_refresh = now
     except KeyboardInterrupt:  # pragma: no cover - runtime exit
         console.log("Stopping runtime loop (Ctrl+C pressed).")
     finally:
@@ -271,7 +317,12 @@ def main() -> None:
     token_value, device_key = ensure_binding(
         console, endpoint, auth_secret, device_id, device_type
     )
-    console.log("[bold green]Token acquired successfully.")
+    if token_value:
+        console.log("[bold green]Token acquired successfully.[/bold green]")
+    else:
+        console.log(
+            "[yellow]Token could not be acquired during startup. Continuing with limited functionality.[/yellow]"
+        )
 
     run_pose_loop(console, endpoint, device_id, device_key, token_value)
 

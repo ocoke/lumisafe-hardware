@@ -64,7 +64,7 @@ def run_command(command, log=None, timeout=None, check=False):
         if log:
             log.write(f"{time.ctime()}: Command failed with check=True (Code {e.returncode}): {command}\n")
             log.write(f"{time.ctime()}: Stderr: {e.stderr.strip()}\n")
-        raise # Re-raise the exception if check=True was used
+        return False
     except Exception as e:
         if log:
             log.write(f"{time.ctime()}: An unexpected error occurred running command: {command}\n")

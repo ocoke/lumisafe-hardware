@@ -1,6 +1,7 @@
 """Fall detection scaffolding for the Lumisafe hardware runtime."""
 from __future__ import annotations
 
+import logging
 from collections import deque
 from dataclasses import dataclass
 from typing import Deque, Optional
@@ -8,6 +9,9 @@ from typing import Deque, Optional
 import numpy as np
 
 from src.vision.pose import PoseResult
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -62,7 +66,11 @@ class FallDetector:
             return None
 
         if sequence.ndim != 3 or sequence.shape[-1] != 2:
-            raise ValueError("Expected sequence shaped (T, K, 2) for fall detection")
+            logger.warning(
+                "Unexpected fall detection input shape. Expected (T, K, 2), got %s",
+                sequence.shape,
+            )
+            return None
 
         # Future work: run fall detection model here using ``sequence``.
         return None
