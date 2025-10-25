@@ -4,8 +4,9 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections import deque
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Deque, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -253,6 +254,8 @@ class PoseEstimator:
         roi_dilate: int = 0,
         roi_min_area: int = 200,
         threads: Optional[int] = None,
+        med_window: int = 3,
+        ema: float = 0.2,
     ) -> None:
         if device == "auto":
             torch_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -271,6 +274,10 @@ class PoseEstimator:
         self.roi_close = roi_close
         self.roi_dilate = roi_dilate
         self.roi_min_area = roi_min_area
+        self.med_window = max(1, int(med_window))
+        self.ema = float(max(0.0, min(ema, 0.999)))
+        self._med_buffer: Deque[np.ndarray] = deque(maxlen=self.med_window)
+        self._ema_prev: Optional[np.ndarray] = None
 
         if threads and threads > 0:
             try:
@@ -354,6 +361,8 @@ class PoseEstimator:
         roi_ok = (roi_area >= self.roi_min_area) if roi_mask_01 is not None else True
         person_present = bool(valid_count >= self.min_keypoints and roi_ok)
 
+        keypoints = self._apply_smoothing(keypoints, valid_mask, person_present)
+
         return PoseResult(
             timestamp=time.time(),
             keypoints=keypoints,
@@ -363,6 +372,30 @@ class PoseEstimator:
             roi_area=roi_area,
             inference_ms=inference_ms,
         )
+
+    def _apply_smoothing(self, keypoints: np.ndarray, valid_mask: np.ndarray, person_present: bool) -> np.ndarray:
+        """Apply median/EMA smoothing similar to the batch script."""
+        smoothed = keypoints.copy()
+
+        if self.med_window > 1:
+            xy_for_med = smoothed.copy()
+            if (~valid_mask).any():
+                xy_for_med[~valid_mask[:, None]] = np.nan
+            self._med_buffer.append(xy_for_med)
+            if any(np.isfinite(buf).any() for buf in self._med_buffer):
+                med_stack = np.stack(self._med_buffer, axis=0)
+                med_xy = np.nanmedian(med_stack, axis=0)
+                smoothed = np.where(np.isnan(med_xy), smoothed, med_xy)
+
+        if 0.0 < self.ema < 1.0 and person_present:
+            if self._ema_prev is None:
+                self._ema_prev = smoothed.copy()
+            smoothed = self.ema * self._ema_prev + (1.0 - self.ema) * smoothed
+            self._ema_prev = smoothed.copy()
+        else:
+            self._ema_prev = smoothed.copy() if person_present and self.ema > 0.0 else None
+
+        return smoothed
 
 
 class ToFStream:

@@ -194,6 +194,8 @@ def run_pose_loop(
     roi_dilate = parse_int(get_env("POSE_ROI_DILATE", default="0"), 0)
     roi_min_area = parse_int(get_env("POSE_ROI_MIN_AREA", default="200"), 200)
     threads = parse_int(get_env("POSE_THREADS", default="4"), 4)
+    med_window = parse_int(get_env("POSE_MED_WINDOW", default="3"), 3)
+    ema = parse_float(get_env("POSE_EMA", default="0.2"), 0.2)
     rotate = not parse_bool(get_env("POSE_NO_ROTATE", default="false"), False)
 
     fall_window_seconds = parse_float(get_env("FALL_WINDOW_SECONDS", default="3"), 3.0)
@@ -219,6 +221,8 @@ def run_pose_loop(
         roi_dilate=roi_dilate,
         roi_min_area=roi_min_area,
         threads=threads,
+        med_window=med_window,
+        ema=ema,
     )
 
     console.log("Opening ToF stream...")
