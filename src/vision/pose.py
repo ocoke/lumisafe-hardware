@@ -1,6 +1,7 @@
 """Pose estimation pipeline for the Arducam ToF camera."""
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -15,6 +16,9 @@ try:  # pragma: no cover - hardware import
     import ArducamDepthCamera as ac
 except ImportError:  # pragma: no cover - handled at runtime
     ac = None
+
+
+logger = logging.getLogger(__name__)
 
 
 # ----------------------------- Utility functions -----------------------------
@@ -274,21 +278,39 @@ class PoseEstimator:
             except RuntimeError:
                 pass
 
+        self.model: Optional[torch.nn.Module] = None
+        self._model_ready = False
+        self._warned_unavailable = False
+
         if not os.path.isfile(model_path):
-            raise FileNotFoundError(f"Pose model weights not found: {model_path}")
+            logger.warning("Pose model weights not found: %s", model_path)
+            return
 
-        self.model = EdgePoseUNetV2(in_ch=2, n_kpts=17, width_mult=width_mult).to(self.device)
-        state = torch.load(model_path, map_location=self.device)
-        self.model.load_state_dict(state)
-        self.model.eval()
-        self.model = self.model.to(memory_format=torch.channels_last)
+        try:
+            self.model = EdgePoseUNetV2(in_ch=2, n_kpts=17, width_mult=width_mult).to(self.device)
+            state = torch.load(model_path, map_location=self.device)
+            self.model.load_state_dict(state)
+            self.model.eval()
+            self.model = self.model.to(memory_format=torch.channels_last)
 
-        with torch.inference_mode():
-            dummy = torch.zeros(1, 2, 240, 240, dtype=torch.float32, device=self.device).contiguous(memory_format=torch.channels_last)
-            _ = self.model(dummy)
+            with torch.inference_mode():
+                dummy = torch.zeros(1, 2, 240, 240, dtype=torch.float32, device=self.device).contiguous(memory_format=torch.channels_last)
+                _ = self.model(dummy)
+        except Exception as exc:  # pragma: no cover - depends on filesystem/torch
+            logger.warning("Failed to initialize pose model: %s", exc)
+            self.model = None
+            return
+
+        self._model_ready = True
 
     def process(self, depth: np.ndarray, confidence: np.ndarray) -> Optional[PoseResult]:
         if depth is None or confidence is None:
+            return None
+
+        if not self._model_ready or self.model is None:
+            if not self._warned_unavailable:
+                logger.warning("Pose estimator is not ready; skipping frame processing.")
+                self._warned_unavailable = True
             return None
 
         depth_norm = np.clip(depth / self.range_mm, 0, 1).astype(np.float32)
@@ -347,27 +369,62 @@ class ToFStream:
     """Lightweight wrapper around the Arducam ToF SDK."""
 
     def __init__(self, range_mm: float = 4000.0, rotate_180: bool = True) -> None:
-        if ac is None:  # pragma: no cover - hardware dependency
-            raise RuntimeError("ArducamDepthCamera SDK is not installed. Install the SDK to use the ToF stream.")
         self.range_mm = range_mm
         self.rotate_180 = rotate_180
-        self.camera = ac.ArducamCamera()
+        self.camera = None
         self._opened = False
+        self._warned_closed = False
 
-    def open(self) -> None:
-        result = self.camera.open(ac.Connection.CSI, 0)
+        if ac is None:  # pragma: no cover - hardware dependency
+            logger.warning(
+                "ArducamDepthCamera SDK is not installed. Install the SDK to use the ToF stream."
+            )
+            return
+
+        try:
+            self.camera = ac.ArducamCamera()
+        except Exception as exc:  # pragma: no cover - hardware/SDK specific
+            logger.warning("Failed to initialize Arducam camera interface: %s", exc)
+            self.camera = None
+            self._opened = False
+
+    def open(self) -> bool:
+        if self.camera is None:
+            logger.warning("ToF camera interface is unavailable; cannot open stream.")
+            return False
+
+        if self._opened:
+            return True
+
+        try:
+            result = self.camera.open(ac.Connection.CSI, 0)
+        except Exception as exc:  # pragma: no cover - hardware/SDK specific
+            logger.warning("Failed to open ToF camera: %s", exc)
+            return False
+
         if result != 0:
-            raise RuntimeError(f"Failed to open ToF camera (error {result})")
+            logger.warning("Failed to open ToF camera (error %s)", result)
+            return False
+
         self.camera.setControl(ac.Control.RANGE, int(self.range_mm))
         start_result = self.camera.start(ac.FrameType.DEPTH)
         if start_result != 0:
-            self.camera.close()
-            raise RuntimeError(f"Failed to start depth stream (error {start_result})")
+            logger.warning("Failed to start depth stream (error %s)", start_result)
+            try:
+                self.camera.close()
+            except Exception:
+                pass
+            return False
         self._opened = True
+        self._warned_closed = False
+        return True
 
     def get(self, timeout_ms: int = 200) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-        if not self._opened:
-            raise RuntimeError("ToFStream is not opened.")
+        if not self._opened or self.camera is None:
+            if not self._warned_closed:
+                logger.warning("ToF stream is not open; no frames will be returned.")
+                self._warned_closed = True
+            return None, None
         frame = self.camera.requestFrame(timeout_ms)
         if frame is None or not isinstance(frame, ac.DepthData):
             if frame is not None:
@@ -384,10 +441,16 @@ class ToFStream:
         return depth.copy(), conf.copy()
 
     def close(self) -> None:
-        if not self._opened:
+        if not self._opened or self.camera is None:
             return
         try:
             self.camera.stop()
         finally:
-            self.camera.close()
-            self._opened = False
+            try:
+                self.camera.close()
+            finally:
+                self._opened = False
+                self._warned_closed = False
+
+    def is_open(self) -> bool:
+        return self._opened
