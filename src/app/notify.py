@@ -38,6 +38,9 @@ class NotificationDispatcher:
 
         endpoint = self.endpoint + "/auth/push/all" # push all for now
 
+        metadata = detection.metadata or {}
+        timestamp = metadata.get("timestamp") if isinstance(metadata, dict) else getattr(metadata, "timestamp", None)
+
         response = requests.post(
             endpoint,
             headers={
@@ -46,7 +49,7 @@ class NotificationDispatcher:
             },
             json={
                 "deviceId": self.device_id,
-                "timestamp": detection.metadata.timestamp,
+                "timestamp": timestamp,
                 "confidence": detection.confidence,
             },
             timeout=30,

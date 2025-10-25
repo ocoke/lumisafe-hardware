@@ -200,6 +200,14 @@ def run_pose_loop(
 
     fall_window_seconds = parse_float(get_env("FALL_WINDOW_SECONDS", default="3"), 3.0)
     fall_target_fps = parse_float(get_env("FALL_TARGET_FPS", default="8"), 8.0)
+    fall_model_path = get_env("FALL_MODEL_PATH", default="")
+    fall_model_device = get_env("FALL_MODEL_DEVICE", default="auto") or "auto"
+    fall_threshold = parse_float(get_env("FALL_THRESHOLD", default="0.5"), 0.5)
+    fall_min_kps = parse_int(get_env("FALL_MODEL_MIN_KP", default=str(min_keypoints)), min_keypoints)
+    fall_heatmap_thresh = parse_float(get_env("FALL_MODEL_HEATMAP_THRESH", default="0.3"), 0.30)
+    fall_feature_ema = parse_float(get_env("FALL_MODEL_EMA", default="0.0"), 0.0)
+    fall_seq_default = max(1, int(round(fall_window_seconds * fall_target_fps)))
+    fall_sequence_length = parse_int(get_env("FALL_SEQUENCE_LENGTH", default=str(fall_seq_default)), fall_seq_default)
 
     token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=str(55 * 60)), 55 * 60)
 
@@ -238,10 +246,22 @@ def run_pose_loop(
         return
     console.log("ToF stream started.")
 
-    fall_detector = FallDetector(window_seconds=fall_window_seconds, target_fps=fall_target_fps)
+    fall_detector = FallDetector(
+        window_seconds=fall_window_seconds,
+        target_fps=fall_target_fps,
+        model_path=fall_model_path or None,
+        model_device=fall_model_device,
+        threshold=fall_threshold,
+        min_keypoints=fall_min_kps,
+        heatmap_threshold=fall_heatmap_thresh,
+        feature_ema=fall_feature_ema,
+        sequence_length=fall_sequence_length,
+    )
     console.log(
         f"Fall detector buffer initialized for {fall_window_seconds:.1f}s window (~{fall_detector.window_size} frames)."
     )
+    if fall_detector.classifier is None:
+        console.log("[yellow]Fall classifier disabled (missing or invalid weights).[/yellow]")
 
     notifier = NotificationDispatcher(endpoint=endpoint, device_id=device_id)
 
