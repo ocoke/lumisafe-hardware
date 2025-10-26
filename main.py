@@ -57,7 +57,7 @@ def validate_secret_file(path: Path, console: Console) -> None:
 
 def get_env(name: str, *, required: bool = False, default: Optional[str] = None) -> str:
     
-    value = os.getenv(name, default)
+    value = os.getenv(name)
     if required and (value is None or value == ""):
         logger.warning("Environment variable %s is not set; continuing with default.", name)
     if value is None or value == "":
@@ -68,7 +68,9 @@ def get_env(name: str, *, required: bool = False, default: Optional[str] = None)
         if value is None:
             return default or ""
         return value
-    return value
+    if value:
+        return value
+    return default or ""
 
 
 def ensure_device_id(console: Console) -> str:
