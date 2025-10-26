@@ -223,6 +223,7 @@ def run_pose_loop(
     fall_cooldown_seconds = parse_float(get_env("FALL_COOLDOWN_SECONDS", default="30"), 30.0)
 
     token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=str(55 * 60)), 55 * 60)
+    ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=str(1 * 60)), 1 * 60)
     
 
    
