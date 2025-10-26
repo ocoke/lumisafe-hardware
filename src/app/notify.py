@@ -50,7 +50,8 @@ class NotificationDispatcher:
             json={
                 "deviceId": self.device_id,
                 "timestamp": timestamp,
-                "confidence": detection.confidence,
+                # round confidence to percentage int
+                "confidence": int(detection.confidence * 100),
             },
             timeout=30,
         )
