@@ -1,6 +1,7 @@
 import requests
 
-def update_uptime(device_id, endpoint, token):
+def update_uptime(ping_period, device_id, endpoint, token):
+    # ping period is in seconds
     try:
         url = endpoint + "/auth/on"
 
@@ -10,7 +11,7 @@ def update_uptime(device_id, endpoint, token):
                 "User-Agent": "Lumisafe/Client",
                 "Authorization": f"Bearer {token}",
             },
-            json={"deviceId": device_id},
+            json={"deviceId": device_id, "pingPeriod": ping_period},
             timeout=15,
         )
 

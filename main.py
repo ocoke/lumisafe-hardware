@@ -223,7 +223,7 @@ def run_pose_loop(
     fall_cooldown_seconds = parse_float(get_env("FALL_COOLDOWN_SECONDS", default="30"), 30.0)
 
     token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=str(55 * 60)), 55 * 60)
-    ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=str(5 * 60)), 5 * 60)
+    
 
    
 
@@ -365,6 +365,7 @@ def main() -> None:
     endpoint = get_env("API_ENDPOINT", required=True)
     auth_secret = get_env("OTP_SECRET", required=True)
     device_type = get_env("DEVICE_TYPE", default="lumisafe-s1-p") or "lumisafe-s1-p"
+    ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=str(1 * 60)), 1 * 60)
     
 
     device_id = ensure_device_id(console)
@@ -390,7 +391,7 @@ def main() -> None:
         console.log("[yellow]Failed to fetch cloud settings.[/yellow]")
 
     # update the system uptime on the server
-    update_uptime(device_id, endpoint, token_value)
+    update_uptime(ping_interval_seconds, device_id, endpoint, token_value)
 
     run_pose_loop(console, endpoint, device_id, device_key, token_value)
 
