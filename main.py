@@ -17,6 +17,7 @@ from src.app.fall import FallDetector
 from src.app.notify import NotificationDispatcher
 from src.vision.pose import PoseEstimator, ToFStream
 from src.app.ping import ping as ping_server, update_uptime
+from src.app.cloud_settings import fetch_cloud_settings, store_cloud_settings, upload_cloud_settings
 
 logger = logging.getLogger(__name__)
 
@@ -55,11 +56,18 @@ def validate_secret_file(path: Path, console: Console) -> None:
 
 
 def get_env(name: str, *, required: bool = False, default: Optional[str] = None) -> str:
+    
     value = os.getenv(name, default)
     if required and (value is None or value == ""):
         logger.warning("Environment variable %s is not set; continuing with default.", name)
     if value is None or value == "":
-        return default or ""
+        with open(Path(".settings"), 'r') as f:
+            import json
+            settings = json.load(f)
+            value = settings.get(name, default)
+        if value is None:
+            return default or ""
+        return value
     return value
 
 
@@ -346,10 +354,12 @@ def run_pose_loop(
 
 def main() -> None:
     console = Console()
+    
 
     endpoint = get_env("API_ENDPOINT", required=True)
     auth_secret = get_env("OTP_SECRET", required=True)
     device_type = get_env("DEVICE_TYPE", default="lumisafe-s1-p") or "lumisafe-s1-p"
+    
 
     device_id = ensure_device_id(console)
     token_value, device_key = ensure_binding(
@@ -361,6 +371,17 @@ def main() -> None:
         console.log(
             "[yellow]Token could not be acquired during startup. Continuing with limited functionality.[/yellow]"
         )
+
+    # Fetch and store cloud settings
+    console.log("Fetching cloud settings...")
+    cloud_settings = fetch_cloud_settings(endpoint, token_value)
+    if cloud_settings:
+        store_cloud_settings(cloud_settings)
+        console.log("Cloud settings fetched and stored successfully.")
+    else:
+        # upload local settings to cloud
+        upload_cloud_settings(endpoint, token_value)
+        console.log("[yellow]Failed to fetch cloud settings.[/yellow]")
 
     # update the system uptime on the server
     update_uptime(device_id, endpoint, token_value)
