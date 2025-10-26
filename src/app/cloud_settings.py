@@ -27,7 +27,7 @@ def fetch_cloud_settings(api_url: str, token: str) -> dict:
         return {}
 
     try:
-        return response.json()
+        return response.json()["data"]
     except ValueError as exc:
         logger.warning("Failed to parse cloud settings JSON: %s", exc)
         return {}
