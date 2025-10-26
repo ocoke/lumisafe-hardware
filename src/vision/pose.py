@@ -380,7 +380,7 @@ class PoseEstimator:
         if self.med_window > 1:
             xy_for_med = smoothed.copy()
             if (~valid_mask).any():
-                xy_for_med[~valid_mask[:, None]] = np.nan
+                xy_for_med[~valid_mask] = np.nan
             self._med_buffer.append(xy_for_med)
             if any(np.isfinite(buf).any() for buf in self._med_buffer):
                 med_stack = np.stack(self._med_buffer, axis=0)

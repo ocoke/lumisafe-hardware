@@ -208,6 +208,7 @@ def run_pose_loop(
     fall_feature_ema = parse_float(get_env("FALL_MODEL_EMA", default="0.0"), 0.0)
     fall_seq_default = max(1, int(round(fall_window_seconds * fall_target_fps)))
     fall_sequence_length = parse_int(get_env("FALL_SEQUENCE_LENGTH", default=str(fall_seq_default)), fall_seq_default)
+    fall_cooldown_seconds = parse_float(get_env("FALL_COOLDOWN_SECONDS", default="30"), 30.0)
 
     token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=str(55 * 60)), 55 * 60)
     ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=str(5 * 60)), 5 * 60)
@@ -268,6 +269,7 @@ def run_pose_loop(
 
     last_token_refresh = time.time()
     last_ping = time.time()
+    fall_cooldown_until = 0.0
     last_metrics_log = time.time()
     frame_counter = 0
     inference_total_ms = 0.0
@@ -291,10 +293,15 @@ def run_pose_loop(
 
             detection = fall_detector.detect()
             if detection and detection.triggered:
-                console.log(
-                    "[bold red]Fall detection triggered[/bold red] (notification pipeline not yet implemented)."
-                )
-                notifier.handle_detection(detection, token=token_value)
+                cooldown_active = now < fall_cooldown_until
+                if cooldown_active:
+                    console.log("[yellow]Fall detection suppressed (cooldown active).[/yellow]")
+                else:
+                    console.log(
+                        "[bold red]Fall detection triggered[/bold red] (notification pipeline not yet implemented)."
+                    )
+                    notifier.handle_detection(detection, token=token_value)
+                    fall_cooldown_until = now + max(0.0, fall_cooldown_seconds)
 
             now = time.time()
             if now - last_metrics_log >= 5:
