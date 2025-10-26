@@ -342,7 +342,7 @@ def main() -> None:
 
     endpoint = get_env("API_ENDPOINT", required=True)
     auth_secret = get_env("OTP_SECRET", required=True)
-    device_type = get_env("DEVICE_TYPE", default="edge-pose-v5") or "edge-pose-v5"
+    device_type = get_env("DEVICE_TYPE", default="lumisafe-s1-p") or "lumisafe-s1-p"
 
     device_id = ensure_device_id(console)
     token_value, device_key = ensure_binding(
