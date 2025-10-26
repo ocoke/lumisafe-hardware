@@ -175,9 +175,11 @@ def parse_int(value: str, default: int) -> int:
         return default
 
 
-def parse_bool(value: str, default: bool) -> bool:
+def parse_bool(value: str | bool, default: bool) -> bool:
     if value is None:
         return default
+    if isinstance(value, bool):
+        return value
     return value.lower() in {"1", "true", "yes", "on"}
 
 
@@ -195,7 +197,6 @@ def run_pose_loop(
     confidence_threshold = parse_float(get_env("POSE_CONFIDENCE_THRESHOLD", default="0.3"), 0.3)
     min_keypoints = parse_int(get_env("POSE_MIN_KEYPOINTS", default="6"), 6)
     use_softmax = parse_bool(get_env("POSE_USE_SOFTMAX", default="false"), False)
-    print(get_env("POSE_USE_ROI", default="true"))
     roi_enabled = parse_bool(get_env("POSE_USE_ROI", default="true"), True)
     roi_conf = parse_int(get_env("POSE_ROI_CONF", default="30"), 30)
     roi_depth_min = parse_int(get_env("POSE_ROI_DEPTH_MIN", default="300"), 300)
