@@ -58,7 +58,9 @@ def upload_cloud_settings(api_url: str, token: str) -> None:
                 "User-Agent": "Lumisafe/Client",
                 "Authorization": f"Bearer {token}",
             },
-            json=settings,
+            json={
+                "settings": settings
+            },
             timeout=30,
         )
     except requests.RequestException as exc:
