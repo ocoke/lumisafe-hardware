@@ -17,7 +17,7 @@ from src.app.fall import FallDetector
 from src.app.notify import NotificationDispatcher
 from src.vision.pose import PoseEstimator, ToFStream
 from src.app.ping import ping as ping_server, update_uptime
-from src.app.cloud_settings import fetch_cloud_settings, store_cloud_settings, upload_cloud_settings
+from src.app.cloud_settings import fetch_cloud_settings, store_cloud_settings, upload_cloud_settings, load_local_settings
 
 logger = logging.getLogger(__name__)
 
@@ -222,12 +222,13 @@ def run_pose_loop(
     fall_sequence_length = parse_int(get_env("FALL_SEQUENCE_LENGTH", default=str(fall_seq_default)), fall_seq_default)
     fall_cooldown_seconds = parse_float(get_env("FALL_COOLDOWN_SECONDS", default="30"), 30.0)
 
-    token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=str(55 * 60)), 55 * 60)
-    ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=str(1 * 60)), 1 * 60)
+    token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=(55 * 60)), 55 * 60)
+    ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=(1 * 60)), 1 * 60)
+    update_settings_interval_seconds = parse_int(get_env("UPDATE_SETTINGS_INTERVAL_SECONDS", default=(1 * 30)), 1 * 30)
     
 
    
-
+    current_settings = load_local_settings()
     console.log("Initializing pose estimator...")
     estimator = PoseEstimator(
         model_path,
@@ -284,6 +285,7 @@ def run_pose_loop(
 
     last_token_refresh = time.time()
     last_ping = time.time()
+    last_settings_update = time.time()
     fall_cooldown_until = 0.0
     last_metrics_log = time.time()
     frame_counter = 0
@@ -352,6 +354,19 @@ def run_pose_loop(
                 if not ping_server(endpoint, token_value):
                     console.log("[yellow]Heartbeat ping failed; will retry automatically.[/yellow]")
                 last_ping = now
+            
+            if token_value and now - last_settings_update >= update_settings_interval_seconds:
+                console.log("Updating cloud settings...")
+                cloud_settings = fetch_cloud_settings(endpoint, token_value)
+                if cloud_settings:
+                    if cloud_settings != current_settings:
+                        store_cloud_settings(cloud_settings)
+                        console.log("Cloud settings updated successfully. Exiting to apply new settings.")
+                        return
+                else:
+                    console.log("[yellow]Failed to update cloud settings.[/yellow]")
+                last_settings_update = now
+                
     except KeyboardInterrupt:  # pragma: no cover - runtime exit
         console.log("Stopping runtime loop (Ctrl+C pressed).")
     finally:
@@ -391,10 +406,16 @@ def main() -> None:
         upload_cloud_settings(endpoint, token_value)
         console.log("[yellow]Failed to fetch cloud settings.[/yellow]")
 
-    # update the system uptime on the server
-    update_uptime(ping_interval_seconds, device_id, endpoint, token_value)
+    
 
-    run_pose_loop(console, endpoint, device_id, device_key, token_value)
+    while True:
+        # update the system uptime on the server
+        update_uptime(ping_interval_seconds, device_id, endpoint, token_value)
+        try:
+            run_pose_loop(console, endpoint, device_id, device_key, token_value)
+        except:
+            console.log("[red]An unexpected error occurred in the pose loop. Restarting...[/red]")
+        time.sleep(1)
 
 
 if __name__ == "__main__":

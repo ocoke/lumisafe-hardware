@@ -6,6 +6,19 @@ from pathlib import Path
 
 # fetch cloud settings
 
+
+def load_local_settings() -> dict:
+    path = Path(".settings")
+    if not path.exists():
+        return {}
+    try:
+        with path.open("r") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        logger.warning("Failed to load local settings.")
+        return {}
+
+
 def fetch_cloud_settings(api_url: str, token: str) -> dict:
     endpoint = api_url + "/auth/settings"
 
