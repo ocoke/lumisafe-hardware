@@ -413,7 +413,8 @@ def main() -> None:
         update_uptime(ping_interval_seconds, device_id, endpoint, token_value)
         try:
             run_pose_loop(console, endpoint, device_id, device_key, token_value)
-        except:
+        except Exception as exc:
+            console.log(f"[red]Error: {exc}[/red]")
             console.log("[red]An unexpected error occurred in the pose loop. Restarting...[/red]")
         time.sleep(1)
 
