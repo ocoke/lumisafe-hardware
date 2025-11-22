@@ -63,7 +63,6 @@ def get_env(name: str, *, required: bool = False, default: Optional[str] = None)
         logger.warning("Environment variable %s is not set; continuing with default.", name)
     if value is None or value == "":
         with open(Path(".settings"), 'r') as f:
-            import json
             settings = json.load(f)
             value = settings.get(name, default)
         if value is None:
