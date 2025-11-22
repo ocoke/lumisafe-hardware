@@ -416,6 +416,9 @@ def main() -> None:
         except Exception as exc:
             console.log(f"[red]Error: {exc}[/red]")
             console.log("[red]An unexpected error occurred in the pose loop. Restarting...[/red]")
+        except KeyboardInterrupt:
+            console.log("Exiting main program (Ctrl+C pressed).")
+            break
         time.sleep(1)
 
 
