@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from collections import deque
@@ -24,6 +25,31 @@ logger = logging.getLogger(__name__)
 
 # ----------------------------- Utility functions -----------------------------
 
+COCO17_EDGES = [
+    (5, 7), (7, 9),
+    (6, 8), (8, 10),
+    (5, 6),
+    (5, 11), (6, 12),
+    (11, 12),
+    (11, 13), (13, 15),
+    (12, 14), (14, 16),
+    (0, 1), (0, 2), (1, 3), (2, 4),
+]
+
+STABLE_JOINTS = {0, 5, 6, 11, 12}
+SCALE_BONES = [(5, 6), (11, 12), (5, 11), (6, 12)]
+BONE_RATIO_MIN = 0.15
+BONE_RATIO_MAX = 3.0
+BONE_RATIO_EMA = 0.05
+CONF_HI = 350.0
+
+
+def normalize_conf_for_model(conf_01: np.ndarray, conf_hi: float = CONF_HI) -> np.ndarray:
+    """Convert 0..1 conf to log1p-normalized scale for the model."""
+    conf_raw = np.clip(conf_01 * 255.0, 0.0, conf_hi)
+    return np.log1p(conf_raw) / np.log1p(conf_hi)
+
+
 def pad_to_square(depth: np.ndarray, conf: np.ndarray, out_hw: Tuple[int, int] = (240, 240)) -> Tuple[np.ndarray, np.ndarray, Tuple[int, int, int, int]]:
     """Pad depth/conf arrays to a square tensor."""
     height, width = depth.shape
@@ -36,6 +62,154 @@ def pad_to_square(depth: np.ndarray, conf: np.ndarray, out_hw: Tuple[int, int] =
     depth_padded = np.pad(depth, ((pad_top, pad_bottom), (pad_left, pad_right)), mode="constant")
     conf_padded = np.pad(conf, ((pad_top, pad_bottom), (pad_left, pad_right)), mode="constant")
     return depth_padded, conf_padded, (pad_left, pad_top, pad_right, pad_bottom)
+
+
+def apply_joint_legality(
+    xy: np.ndarray,
+    kc: np.ndarray,
+    conf_gate: float,
+    heatmap_thresh: float,
+    bone_ratio_ref: np.ndarray,
+    frame_size: float = 240.0,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Bounds/finite/conf + bone-length consistency check. Invalid joints -> NaN + zero conf."""
+    xy_out = xy.copy()
+    kc_out = kc.copy()
+    k_count = xy_out.shape[0]
+
+    finite = np.isfinite(xy_out).all(axis=1)
+    in_bounds = (
+        (xy_out[:, 0] >= 0.0) & (xy_out[:, 0] <= frame_size - 1.0) &
+        (xy_out[:, 1] >= 0.0) & (xy_out[:, 1] <= frame_size - 1.0)
+    )
+    conf_ok = kc_out >= float(conf_gate)
+    valid = finite & in_bounds & conf_ok
+
+    xy_out[~valid] = np.nan
+    kc_out[~valid] = 0.0
+
+    xy_norm = xy_out / float(frame_size)
+    scale_vals = []
+    for a, b in SCALE_BONES:
+        if a < k_count and b < k_count and valid[a] and valid[b]:
+            scale_vals.append(np.linalg.norm(xy_norm[a] - xy_norm[b]))
+    if not scale_vals:
+        for a, b in COCO17_EDGES:
+            if a < k_count and b < k_count and valid[a] and valid[b]:
+                scale_vals.append(np.linalg.norm(xy_norm[a] - xy_norm[b]))
+    scale = float(np.median(scale_vals)) if scale_vals else 0.0
+
+    invalid = np.zeros(k_count, dtype=bool)
+    if scale > 1e-6:
+        for i, (a, b) in enumerate(COCO17_EDGES):
+            if a >= k_count or b >= k_count:
+                continue
+            if not (valid[a] and valid[b]):
+                continue
+            length = np.linalg.norm(xy_norm[a] - xy_norm[b])
+            ratio = length / scale
+            ref = bone_ratio_ref[i]
+            if np.isfinite(ref):
+                if ratio < ref * BONE_RATIO_MIN or ratio > ref * BONE_RATIO_MAX:
+                    invalid[a] = True
+                    invalid[b] = True
+
+        if invalid.any():
+            xy_out[invalid] = np.nan
+            kc_out[invalid] = 0.0
+            valid[invalid] = False
+
+        ref_conf = max(conf_gate, heatmap_thresh)
+        for i, (a, b) in enumerate(COCO17_EDGES):
+            if a >= k_count or b >= k_count:
+                continue
+            if not (valid[a] and valid[b]):
+                continue
+            if kc_out[a] < ref_conf or kc_out[b] < ref_conf:
+                continue
+            length = np.linalg.norm(xy_norm[a] - xy_norm[b])
+            ratio = length / scale
+            if not np.isfinite(bone_ratio_ref[i]):
+                bone_ratio_ref[i] = ratio
+            else:
+                bone_ratio_ref[i] = (1.0 - BONE_RATIO_EMA) * bone_ratio_ref[i] + BONE_RATIO_EMA * ratio
+
+    return xy_out, kc_out, bone_ratio_ref
+
+
+def reject_jumps(
+    prev_xy: np.ndarray,
+    cur_xy: np.ndarray,
+    cur_conf: np.ndarray,
+    conf_thresh: float,
+    base_step_stable: float = 0.10,
+    base_step_other: float = 0.18,
+    global_gain: float = 1.5,
+) -> np.ndarray:
+    """If a joint teleports too far in one frame, keep the previous value."""
+    out = cur_xy.copy()
+
+    prev_ok = np.isfinite(prev_xy).all(axis=1)
+    cur_ok = np.isfinite(cur_xy).all(axis=1) & (cur_conf >= conf_thresh)
+    d = np.linalg.norm(cur_xy - prev_xy, axis=1)
+
+    stable_mask = np.zeros(cur_xy.shape[0], dtype=bool)
+    for k in STABLE_JOINTS:
+        if k < stable_mask.size:
+            stable_mask[k] = True
+    stable_ok = stable_mask & prev_ok & cur_ok
+    global_d = 0.0
+    if stable_ok.sum() >= 2:
+        prev_center = prev_xy[stable_ok].mean(axis=0)
+        cur_center = cur_xy[stable_ok].mean(axis=0)
+        global_d = float(np.linalg.norm(cur_center - prev_center))
+
+    for k in range(cur_xy.shape[0]):
+        if not (prev_ok[k] and cur_ok[k]):
+            continue
+        step0 = base_step_stable if k in STABLE_JOINTS else base_step_other
+        c = float(np.clip(cur_conf[k], 0.0, 1.0))
+        step = step0 * (0.35 + 0.65 * c) + (global_gain * global_d)
+        if d[k] > step:
+            out[k] = prev_xy[k]
+    return out
+
+
+def _alpha(cutoff: float, dt: float) -> float:
+    tau = 1.0 / (2.0 * math.pi * cutoff)
+    return 1.0 / (1.0 + tau / dt)
+
+
+class OneEuro:
+    def __init__(self, min_cutoff: float = 1.0, beta: float = 0.0, d_cutoff: float = 1.0, dt: float = 1 / 30) -> None:
+        self.min_cutoff = float(min_cutoff)
+        self.beta = float(beta)
+        self.d_cutoff = float(d_cutoff)
+        self.dt = float(dt)
+        self.x_prev: Optional[np.ndarray] = None
+        self.dx_prev: Optional[np.ndarray] = None
+
+    def reset(self) -> None:
+        self.x_prev = None
+        self.dx_prev = None
+
+    def step(self, x: np.ndarray) -> np.ndarray:
+        if self.x_prev is None:
+            self.x_prev = x.copy()
+            self.dx_prev = np.zeros_like(x)
+            return x
+
+        dx = (x - self.x_prev) / self.dt
+        a_d = _alpha(self.d_cutoff, self.dt)
+        dx_hat = a_d * dx + (1.0 - a_d) * self.dx_prev
+
+        cutoff = self.min_cutoff + self.beta * np.linalg.norm(dx_hat)
+        a = _alpha(cutoff, self.dt)
+        x_hat = a * x + (1.0 - a) * self.x_prev
+
+        self.x_prev = x_hat
+        self.dx_prev = dx_hat
+        return x_hat
 
 
 def build_person_mask(
@@ -173,7 +347,7 @@ class UpLite(nn.Module):
 
 
 class EdgePoseUNetV2(nn.Module):
-    def __init__(self, in_ch: int = 2, n_kpts: int = 17, width_mult: float = 1.15) -> None:
+    def __init__(self, in_ch: int = 3, n_kpts: int = 17, width_mult: float = 1.15) -> None:
         super().__init__()
         c1 = make_divisible(24 * width_mult)
         c2 = make_divisible(48 * width_mult)
@@ -254,8 +428,9 @@ class PoseEstimator:
         roi_dilate: int = 0,
         roi_min_area: int = 200,
         threads: Optional[int] = None,
-        med_window: int = 3,
-        ema: float = 0.2,
+        med_window: int = 1,
+        ema: float = 0.0,
+        fps_hint: float = 8.0,
     ) -> None:
         if device == "auto":
             torch_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -276,8 +451,17 @@ class PoseEstimator:
         self.roi_min_area = roi_min_area
         self.med_window = max(1, int(med_window))
         self.ema = float(max(0.0, min(ema, 0.999)))
+        self.fps_hint = float(max(1.0, fps_hint))
         self._med_buffer: Deque[np.ndarray] = deque(maxlen=self.med_window)
         self._ema_prev: Optional[np.ndarray] = None
+        self._prev_xy_norm: Optional[np.ndarray] = None
+        self._bone_ratio_ref = np.full((len(COCO17_EDGES),), np.nan, dtype=np.float32)
+        dt = 1.0 / self.fps_hint
+        self._filters = [
+            OneEuro(min_cutoff=1.4, beta=0.8, d_cutoff=1.0, dt=dt) if k in STABLE_JOINTS
+            else OneEuro(min_cutoff=2.2, beta=1.4, d_cutoff=1.0, dt=dt)
+            for k in range(17)
+        ]
 
         if threads and threads > 0:
             try:
@@ -294,14 +478,14 @@ class PoseEstimator:
             return
 
         try:
-            self.model = EdgePoseUNetV2(in_ch=2, n_kpts=17, width_mult=width_mult).to(self.device)
+            self.model = EdgePoseUNetV2(in_ch=3, n_kpts=17, width_mult=width_mult).to(self.device)
             state = torch.load(model_path, map_location=self.device)
             self.model.load_state_dict(state)
             self.model.eval()
             self.model = self.model.to(memory_format=torch.channels_last)
 
             with torch.inference_mode():
-                dummy = torch.zeros(1, 2, 240, 240, dtype=torch.float32, device=self.device).contiguous(memory_format=torch.channels_last)
+                dummy = torch.zeros(1, 3, 240, 240, dtype=torch.float32, device=self.device).contiguous(memory_format=torch.channels_last)
                 _ = self.model(dummy)
         except Exception as exc:  # pragma: no cover - depends on filesystem/torch
             logger.warning("Failed to initialize pose model: %s", exc)
@@ -322,8 +506,10 @@ class PoseEstimator:
 
         depth_norm = np.clip(depth / self.range_mm, 0, 1).astype(np.float32)
         conf_norm = np.clip(confidence / 255.0, 0, 1).astype(np.float32)
-        depth_padded, conf_padded, _ = pad_to_square(depth_norm, conf_norm, (240, 240))
-        tensor = torch.from_numpy(np.stack([depth_padded, conf_padded], axis=0)).unsqueeze(0).to(self.device)
+        conf_log = normalize_conf_for_model(conf_norm)
+        depth_padded, conf_padded, _ = pad_to_square(depth_norm, conf_log, (240, 240))
+        depth_conf = depth_padded * conf_padded
+        tensor = torch.from_numpy(np.stack([depth_padded, conf_padded, depth_conf], axis=0)).unsqueeze(0).to(self.device)
         tensor = tensor.contiguous(memory_format=torch.channels_last)
 
         roi_mask_01: Optional[np.ndarray] = None
@@ -356,12 +542,21 @@ class PoseEstimator:
         keypoints = torch.stack([xs, ys], dim=-1).cpu().numpy()
         confidences = confs.clamp(0, 1).cpu().numpy()
 
-        valid_mask = confidences >= self.confidence_threshold
+        conf_gate = max(0.10, self.confidence_threshold * 0.5)
+        keypoints, confidences, self._bone_ratio_ref = apply_joint_legality(
+            keypoints,
+            confidences,
+            conf_gate=conf_gate,
+            heatmap_thresh=self.confidence_threshold,
+            bone_ratio_ref=self._bone_ratio_ref,
+        )
+
+        valid_mask = (confidences >= self.confidence_threshold) & np.isfinite(keypoints).all(axis=1)
         valid_count = int(valid_mask.sum())
         roi_ok = (roi_area >= self.roi_min_area) if roi_mask_01 is not None else True
         person_present = bool(valid_count >= self.min_keypoints and roi_ok)
 
-        keypoints = self._apply_smoothing(keypoints, valid_mask, person_present)
+        keypoints = self._apply_smoothing(keypoints, confidences, valid_mask, person_present, conf_gate)
 
         return PoseResult(
             timestamp=time.time(),
@@ -373,8 +568,15 @@ class PoseEstimator:
             inference_ms=inference_ms,
         )
 
-    def _apply_smoothing(self, keypoints: np.ndarray, valid_mask: np.ndarray, person_present: bool) -> np.ndarray:
-        """Apply median/EMA smoothing similar to the batch script."""
+    def _apply_smoothing(
+        self,
+        keypoints: np.ndarray,
+        confidences: np.ndarray,
+        valid_mask: np.ndarray,
+        person_present: bool,
+        conf_gate: float,
+    ) -> np.ndarray:
+        """Apply median + OneEuro smoothing similar to the batch script."""
         smoothed = keypoints.copy()
 
         if self.med_window > 1:
@@ -387,12 +589,32 @@ class PoseEstimator:
                 med_xy = np.nanmedian(med_stack, axis=0)
                 smoothed = np.where(np.isnan(med_xy), smoothed, med_xy)
 
-        if 0.0 < self.ema < 1.0 and person_present:
-            if self._ema_prev is None:
+        if person_present:
+            xy_norm = smoothed / 240.0
+            if self._prev_xy_norm is not None:
+                xy_norm = reject_jumps(self._prev_xy_norm, xy_norm, confidences, conf_thresh=conf_gate)
+
+            for k in range(xy_norm.shape[0]):
+                if confidences[k] < conf_gate or not np.isfinite(xy_norm[k]).all():
+                    if self._filters[k].x_prev is not None:
+                        xy_norm[k] = self._filters[k].x_prev
+                    else:
+                        xy_norm[k] = np.nan
+                    continue
+                xy_norm[k] = self._filters[k].step(xy_norm[k])
+
+            self._prev_xy_norm = xy_norm.copy()
+            smoothed = xy_norm * 240.0
+
+            if 0.0 < self.ema < 1.0:
+                if self._ema_prev is None:
+                    self._ema_prev = smoothed.copy()
+                smoothed = self.ema * self._ema_prev + (1.0 - self.ema) * smoothed
                 self._ema_prev = smoothed.copy()
-            smoothed = self.ema * self._ema_prev + (1.0 - self.ema) * smoothed
-            self._ema_prev = smoothed.copy()
         else:
+            self._prev_xy_norm = None
+            for flt in self._filters:
+                flt.reset()
             self._ema_prev = smoothed.copy() if person_present and self.ema > 0.0 else None
 
         return smoothed
