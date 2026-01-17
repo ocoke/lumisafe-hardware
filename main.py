@@ -317,10 +317,12 @@ def run_pose_loop(
 
             if debug:
                 frame = render_pose_debug_frame(
+                    depth,
                     pose_result.keypoints,
                     pose_result.confidences,
                     conf_threshold=confidence_threshold,
                     frame_size=240,
+                    depth_range_mm=range_mm,
                 )
                 cv2.putText(
                     frame,

@@ -278,14 +278,28 @@ def soft_argmax_2d(logits: torch.Tensor, beta: float = 2.0) -> Tuple[torch.Tenso
 
 
 def render_pose_debug_frame(
+    depth: Optional[np.ndarray],
     keypoints: np.ndarray,
     confidences: np.ndarray,
     *,
     conf_threshold: float = 0.3,
     frame_size: int = 240,
+    depth_range_mm: Optional[float] = None,
 ) -> np.ndarray:
     """Render a simple skeleton visualization for debugging."""
-    canvas = np.zeros((frame_size, frame_size, 3), dtype=np.uint8)
+    canvas: np.ndarray
+    if depth is None:
+        canvas = np.zeros((frame_size, frame_size, 3), dtype=np.uint8)
+    else:
+        depth_frame = depth.astype(np.float32)
+        if depth_range_mm and depth_range_mm > 0:
+            depth_frame = np.clip(depth_frame, 0, depth_range_mm)
+            depth_frame = (depth_frame / depth_range_mm) * 255.0
+        else:
+            depth_frame = cv2.normalize(depth_frame, None, 0, 255, cv2.NORM_MINMAX)
+        depth_frame = depth_frame.astype(np.uint8)
+        depth_padded, _, _ = pad_to_square(depth_frame, depth_frame, (frame_size, frame_size))
+        canvas = cv2.cvtColor(depth_padded, cv2.COLOR_GRAY2BGR)
     if keypoints.size == 0:
         return canvas
 
