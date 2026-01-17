@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import time
@@ -8,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
+import cv2
 from dotenv import load_dotenv
 from rich.console import Console
 
@@ -16,7 +18,7 @@ import src.app.otp as requestOTP
 import src.app.token as token
 from src.app.fall import FallDetector
 from src.app.notify import NotificationDispatcher
-from src.vision.pose import PoseEstimator, ToFStream
+from src.vision.pose import PoseEstimator, ToFStream, render_pose_debug_frame
 from src.app.ping import ping as ping_server, update_uptime
 from src.app.cloud_settings import fetch_cloud_settings, store_cloud_settings, upload_cloud_settings, load_local_settings
 
@@ -189,6 +191,7 @@ def run_pose_loop(
     device_id: str,
     device_key: str,
     token_value: str,
+    debug: bool,
 ) -> None:
     model_path = get_env("POSE_MODEL_PATH", required=True)
     device_target = get_env("POSE_DEVICE", default="auto") or "auto"
@@ -291,6 +294,10 @@ def run_pose_loop(
     frame_counter = 0
     inference_total_ms = 0.0
 
+    if debug:
+        cv2.namedWindow("Pose Debug", cv2.WINDOW_NORMAL)
+        cv2.resizeWindow("Pose Debug", 480, 480)
+
     console.log("Starting main inference loop. Press Ctrl+C to exit.")
     try:
         while True:
@@ -307,6 +314,29 @@ def run_pose_loop(
             fall_detector.add_frame(pose_result)
             frame_counter += 1
             inference_total_ms += pose_result.inference_ms
+
+            if debug:
+                frame = render_pose_debug_frame(
+                    pose_result.keypoints,
+                    pose_result.confidences,
+                    conf_threshold=confidence_threshold,
+                    frame_size=240,
+                )
+                cv2.putText(
+                    frame,
+                    f"valid kp: {pose_result.valid_keypoints}",
+                    (8, 20),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    (255, 255, 255),
+                    1,
+                    lineType=cv2.LINE_AA,
+                )
+                cv2.imshow("Pose Debug", frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):
+                    console.log("Debug window closed by user input.")
+                    break
 
             detection = fall_detector.detect()
             if detection and detection.triggered:
@@ -371,10 +401,19 @@ def run_pose_loop(
         console.log("Stopping runtime loop (Ctrl+C pressed).")
     finally:
         stream.close()
+        if debug:
+            cv2.destroyWindow("Pose Debug")
         console.log("ToF stream closed.")
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Lumisafe hardware runtime.")
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Show a debug window with the post-processed pose skeleton.",
+    )
+    args = parser.parse_args()
     console = Console()
     
 
@@ -412,7 +451,7 @@ def main() -> None:
         # update the system uptime on the server
         update_uptime(ping_interval_seconds, device_id, endpoint, token_value)
         try:
-            run_pose_loop(console, endpoint, device_id, device_key, token_value)
+            run_pose_loop(console, endpoint, device_id, device_key, token_value, args.debug)
         except KeyboardInterrupt:
             console.log("Exiting main program (Ctrl+C pressed).")
             break

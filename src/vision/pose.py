@@ -277,6 +277,51 @@ def soft_argmax_2d(logits: torch.Tensor, beta: float = 2.0) -> Tuple[torch.Tenso
     return expected_x, expected_y, peak_prob.squeeze(0)
 
 
+def render_pose_debug_frame(
+    keypoints: np.ndarray,
+    confidences: np.ndarray,
+    *,
+    conf_threshold: float = 0.3,
+    frame_size: int = 240,
+) -> np.ndarray:
+    """Render a simple skeleton visualization for debugging."""
+    canvas = np.zeros((frame_size, frame_size, 3), dtype=np.uint8)
+    if keypoints.size == 0:
+        return canvas
+
+    valid = (confidences >= conf_threshold) & np.isfinite(keypoints).all(axis=1)
+
+    for a, b in COCO17_EDGES:
+        if a >= keypoints.shape[0] or b >= keypoints.shape[0]:
+            continue
+        if not (valid[a] and valid[b]):
+            continue
+        ax, ay = keypoints[a]
+        bx, by = keypoints[b]
+        cv2.line(
+            canvas,
+            (int(ax), int(ay)),
+            (int(bx), int(by)),
+            (0, 255, 0),
+            2,
+            lineType=cv2.LINE_AA,
+        )
+
+    for idx, (x, y) in enumerate(keypoints):
+        if idx >= valid.size or not valid[idx]:
+            continue
+        cv2.circle(
+            canvas,
+            (int(x), int(y)),
+            3,
+            (0, 0, 255),
+            -1,
+            lineType=cv2.LINE_AA,
+        )
+
+    return canvas
+
+
 # ----------------------------- Model definition -----------------------------
 
 from math import ceil
