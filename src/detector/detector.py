@@ -172,15 +172,16 @@ def _safe_center_scale(xy: np.ndarray, conf: np.ndarray, min_scale: float = 8.0)
     def mid(a: int, b: int) -> np.ndarray:
         return (xy[a] + xy[b]) * 0.5
 
-    has_hips = conf[L_HIP] >= 0.15 and conf[R_HIP] >= 0.15
-    has_shoulders = conf[L_SHO] >= 0.15 and conf[R_SHO] >= 0.15
+    finite = np.isfinite(xy).all(axis=1)
+    has_hips = finite[L_HIP] and finite[R_HIP] and conf[L_HIP] >= 0.15 and conf[R_HIP] >= 0.15
+    has_shoulders = finite[L_SHO] and finite[R_SHO] and conf[L_SHO] >= 0.15 and conf[R_SHO] >= 0.15
 
     if has_hips:
         center = mid(L_HIP, R_HIP)
     elif has_shoulders:
         center = mid(L_SHO, R_SHO)
     else:
-        v = conf >= 0.15
+        v = (conf >= 0.15) & finite
         center = np.nanmedian(np.where(v[:, None], xy, np.nan), axis=0)
         if np.isnan(center).any():
             center = np.array([120.0, 120.0], dtype=np.float32)
@@ -197,21 +198,40 @@ def _safe_center_scale(xy: np.ndarray, conf: np.ndarray, min_scale: float = 8.0)
     if cands:
         s = float(np.median(cands))
     else:
-        s = float(np.nanmedian(np.linalg.norm(xy - center, axis=1)))
+        d = np.linalg.norm(xy - center, axis=1)
+        d = np.where(finite, d, np.nan)
+        s = float(np.nanmedian(d))
     if not np.isfinite(s):
         s = 24.0
     s = max(min_scale, min(s, 200.0))
     return center.astype(np.float32), float(s)
 
 
-def _build_frame_features(xy_t: np.ndarray, conf_t: np.ndarray, present_t: int) -> Tuple[np.ndarray, np.ndarray]:
+def _build_features_xy(
+    xy_t: np.ndarray,
+    conf_t: np.ndarray,
+    present_t: int,
+    conf_thresh: float,
+) -> Tuple[np.ndarray, np.ndarray]:
     """Construct per-frame features and validity mask."""
-    vmask = (conf_t >= 0.15) & (present_t > 0)
+    feat = np.zeros((NUM_KEYPOINTS, FEATURE_DIM), dtype=np.float32)
+
+    if present_t <= 0:
+        vmask = np.zeros((NUM_KEYPOINTS,), dtype=bool)
+        return feat, vmask
+
+    finite = np.isfinite(xy_t).all(axis=1)
+    vmask = (conf_t >= conf_thresh) & finite
+    if not vmask.any():
+        return feat, vmask
+
     cx, s = _safe_center_scale(xy_t, conf_t)
     xy_norm = (xy_t - cx[None, :]) / (s + 1e-6)
-    feat = np.zeros((NUM_KEYPOINTS, FEATURE_DIM), dtype=np.float32)
-    feat[:, 0:2] = xy_norm
-    feat[:, 4] = conf_t.astype(np.float32)
+    xy_norm = np.nan_to_num(xy_norm, nan=0.0, posinf=0.0, neginf=0.0)
+
+    w = (conf_t * vmask.astype(np.float32)).astype(np.float32)
+    feat[:, 0:2] = xy_norm * w[:, None]
+    feat[:, 4] = w
     feat[:, 5] = vmask.astype(np.float32)
     return feat, vmask
 
@@ -221,6 +241,7 @@ def build_sequence_features(
     kp_conf: np.ndarray,
     present: np.ndarray,
     ema: float = 0.0,
+    conf_thresh: float = 0.30,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Return (T,K,F) features + valid mask for each keypoint."""
     T = xy_240.shape[0]
@@ -232,14 +253,18 @@ def build_sequence_features(
         for k in range(NUM_KEYPOINTS):
             prev = None
             for t in range(T):
+                ok = (present[t] > 0) and (kp_conf[t, k] >= conf_thresh) and np.isfinite(xy_s[t, k]).all()
+                if not ok:
+                    prev = None
+                    continue
                 if prev is None:
-                    prev = xy_s[t, k]
+                    prev = xy_s[t, k].copy()
                 else:
                     xy_s[t, k] = ema * prev + (1.0 - ema) * xy_s[t, k]
                     prev = xy_s[t, k].copy()
 
     for t in range(T):
-        feat, vmask = _build_frame_features(xy_s[t], kp_conf[t], int(present[t]))
+        feat, vmask = _build_features_xy(xy_s[t], kp_conf[t], int(present[t]), conf_thresh=conf_thresh)
         X[t] = feat
         valid_t[t] = vmask
 
@@ -310,8 +335,24 @@ class PoseSequenceDataset(Dataset):
         xy_240 = Z["xy_240"].astype(np.float32)
         kp_conf = Z["kp_conf"].astype(np.float32)
         present = Z["present"].astype(np.uint8)
-        frame_mask = self._frame_mask(kp_conf, present)
-        X, _ = build_sequence_features(xy_240, kp_conf, present, ema=self.ema)
+        frame_conf = Z["frame_conf"].astype(np.float32) if "frame_conf" in Z.files else None
+        valid_kps = Z["valid_kps"].astype(np.uint8) if "valid_kps" in Z.files else None
+
+        if valid_kps is not None:
+            frame_ok = (valid_kps >= self.min_kps) & (present > 0)
+        else:
+            frame_ok = (kp_conf >= 0.30).sum(axis=1) >= self.min_kps
+            frame_ok = frame_ok & (present > 0)
+
+        X, _ = build_sequence_features(xy_240, kp_conf, present, ema=self.ema, conf_thresh=0.30)
+
+        if frame_conf is None:
+            k_top = min(6, kp_conf.shape[1])
+            topk = np.partition(kp_conf, -k_top, axis=1)[:, -k_top:]
+            frame_conf = topk.mean(axis=1).astype(np.float32)
+            frame_conf[present == 0] = 0.0
+
+        frame_mask = frame_ok.astype(np.float32) * frame_conf.astype(np.float32)
 
         X = _fix_length(X, self.T)
         frame_mask = _fix_length(frame_mask, self.T)
@@ -367,12 +408,13 @@ class PoseGRUAttnClassifier(nn.Module):
         if mask_t is not None:
             mask_t = mask_t.to(h.device).float()
             a = self.att(h).squeeze(-1)
-            a_masked = a.masked_fill(mask_t <= 0, -1e9)
-            w = torch.softmax(a_masked, dim=1)
+            a = a.masked_fill(mask_t <= 0, -1e9)
+            a = a + torch.log(torch.clamp(mask_t, min=1e-6))
+            w = torch.softmax(a, dim=1)
 
-            all_zero = (mask_t.sum(dim=1, keepdim=True) == 0)
+            all_zero = (mask_t.sum(dim=1, keepdim=True) <= 0)
             if all_zero.any():
-                w_fallback = torch.softmax(a, dim=1)
+                w_fallback = torch.softmax(self.att(h).squeeze(-1), dim=1)
                 w = torch.where(all_zero, w_fallback, w)
 
             pooled = torch.sum(h * w.unsqueeze(-1), dim=1)
@@ -427,7 +469,11 @@ class PoseFallClassifier:
     def _frame_mask(self, kp_conf: np.ndarray, present: np.ndarray) -> np.ndarray:
         frame_ok = (kp_conf >= self.heatmap_threshold).sum(axis=1) >= self.min_kps
         frame_ok = frame_ok & (present > 0)
-        return frame_ok.astype(np.float32)
+        k_top = min(6, kp_conf.shape[1])
+        topk = np.partition(kp_conf, -k_top, axis=1)[:, -k_top:]
+        frame_conf = topk.mean(axis=1).astype(np.float32)
+        frame_conf[present == 0] = 0.0
+        return frame_ok.astype(np.float32) * frame_conf.astype(np.float32)
 
     def _prep_sequence(
         self,
@@ -435,7 +481,7 @@ class PoseFallClassifier:
         kp_conf: np.ndarray,
         present: np.ndarray,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        X, _ = build_sequence_features(xy_240, kp_conf, present, ema=self.feature_ema)
+        X, _ = build_sequence_features(xy_240, kp_conf, present, ema=self.feature_ema, conf_thresh=self.heatmap_threshold)
         mask_t = self._frame_mask(kp_conf, present)
         X = _fix_length(X, self.sequence_length)
         mask_t = _fix_length(mask_t, self.sequence_length)
