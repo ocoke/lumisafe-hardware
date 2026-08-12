@@ -6,3 +6,16 @@ __pycache__
 training_data/
 .device.key
 .settings
+models/**/*.pt
+models/**/*.pth
+models/**/*.tflite
+models/**/*.pdmodel
+models/**/*.pdiparams
+evaluation/results/
+evaluation/data/
+evaluation/**/*.npz
+evaluation/**/*.jsonl
+*.tof.npz
+*.tof.json
+*.pose-v9.npz
+*.pose-v9.json

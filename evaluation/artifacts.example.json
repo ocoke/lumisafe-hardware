@@ -1,0 +1,22 @@
+{
+  "artifacts": [
+    {
+      "filename": "fall_detection_transformer.tflite",
+      "source_url": "https://github.com/punpayut/Fall-Detection/blob/8978b03cdf028ef5c0b326b5592133f8bf59f211/deployment/raspberry_pi/fall_detection_transformer.tflite",
+      "source_snapshot": "8978b03cdf028ef5c0b326b5592133f8bf59f211",
+      "acquisition_date": "YYYY-MM-DD",
+      "declared_rights_status": "Repository materials declare MIT; verify model/data redistribution terms",
+      "inputs": [{"name": "input_features", "shape": [1, 30, 51], "dtype": "float32"}],
+      "outputs": [{"name": "RECORD_AFTER_INTROSPECTION", "shape": [1, 1], "dtype": "float32"}]
+    },
+    {
+      "filename": "STGCN.zip",
+      "source_url": "https://bj.bcebos.com/v1/paddledet/models/pipeline/STGCN.zip",
+      "source_snapshot": "PaddleDetection b25522a0f4bde8c80603f3ba5e3472059972e3b5",
+      "acquisition_date": "YYYY-MM-DD",
+      "declared_rights_status": "PaddleDetection code is Apache-2.0; verify checkpoint/data redistribution terms",
+      "inputs": [{"name": "RECORD_AFTER_INTROSPECTION", "shape": [1, 2, 50, 17, 1], "dtype": "float32"}],
+      "outputs": [{"name": "RECORD_AFTER_INTROSPECTION", "shape": [1, 2], "dtype": "RECORD_AFTER_INTROSPECTION"}]
+    }
+  ]
+}

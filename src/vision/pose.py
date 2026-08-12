@@ -6,13 +6,14 @@ import math
 import os
 import time
 from collections import deque
-from dataclasses import dataclass
 from typing import Deque, Optional, Tuple
 
 import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+from src.vision.types import PoseResult
 
 try:  # pragma: no cover - hardware import
     import ArducamDepthCamera as ac
@@ -393,20 +394,7 @@ class EdgePoseUNetV2(nn.Module):
 
 # ----------------------------- Runtime classes -----------------------------
 
-@dataclass
-class PoseResult:
-    """Container for pose inference output."""
-
-    timestamp: float
-    keypoints: np.ndarray
-    confidences: np.ndarray
-    valid_keypoints: int
-    person_present: bool
-    roi_area: int
-    inference_ms: float
-
-
-class PoseEstimator:
+class LegacyPoseEstimator:
     """High-level helper for running the EdgePoseUNetV2 model."""
 
     def __init__(
@@ -494,7 +482,16 @@ class PoseEstimator:
 
         self._model_ready = True
 
-    def process(self, depth: np.ndarray, confidence: np.ndarray) -> Optional[PoseResult]:
+    def process(
+        self,
+        depth: np.ndarray,
+        confidence: np.ndarray,
+        *,
+        timestamp: Optional[float] = None,
+        monotonic_timestamp: Optional[float] = None,
+    ) -> Optional[PoseResult]:
+        epoch = time.time() if timestamp is None else float(timestamp)
+        monotonic = time.monotonic() if monotonic_timestamp is None else float(monotonic_timestamp)
         if depth is None or confidence is None:
             return None
 
@@ -559,13 +556,14 @@ class PoseEstimator:
         keypoints = self._apply_smoothing(keypoints, confidences, valid_mask, person_present, conf_gate)
 
         return PoseResult(
-            timestamp=time.time(),
+            timestamp=epoch,
             keypoints=keypoints,
             confidences=confidences,
             valid_keypoints=valid_count,
             person_present=person_present,
             roi_area=roi_area,
             inference_ms=inference_ms,
+            monotonic_timestamp=monotonic,
         )
 
     def _apply_smoothing(
@@ -618,6 +616,65 @@ class PoseEstimator:
             self._ema_prev = smoothed.copy() if person_present and self.ema > 0.0 else None
 
         return smoothed
+
+
+class PoseEstimator:
+    """Stable application facade selecting a validated pose backend."""
+
+    def __init__(self, model_path: str, *, backend: str = "yolo_v9", **kwargs) -> None:
+        self.backend = backend
+        if backend == "yolo_v9":
+            from src.vision.pose_v9 import PoseV9Adapter
+
+            allowed = {
+                "device",
+                "detection_confidence",
+                "confidence_threshold",
+                "min_keypoints",
+                "threads",
+                "filter_profile",
+                "range_mm",
+                "yolo_factory",
+            }
+            adapter_kwargs = {key: value for key, value in kwargs.items() if key in allowed}
+            self._adapter = PoseV9Adapter(model_path, **adapter_kwargs)
+            logger.info(
+                "POSE_BACKEND=yolo_v9 ignores legacy U-Net width, softmax, ROI, median, "
+                "OneEuro, jump-rejection, bone-rejection, and EMA settings"
+            )
+        elif backend == "legacy_unet":
+            legacy_kwargs = dict(kwargs)
+            legacy_kwargs.pop("detection_confidence", None)
+            legacy_kwargs.pop("filter_profile", None)
+            legacy_kwargs.pop("yolo_factory", None)
+            self._adapter = LegacyPoseEstimator(model_path, **legacy_kwargs)
+        else:
+            raise ValueError(
+                f"Unsupported POSE_BACKEND {backend!r}; expected 'yolo_v9' or 'legacy_unet'"
+            )
+        if not getattr(self._adapter, "_model_ready", False):
+            raise RuntimeError(
+                f"Pose backend {backend} failed validation for local model {model_path}"
+            )
+
+    @property
+    def _model_ready(self) -> bool:
+        return bool(getattr(self._adapter, "_model_ready", False))
+
+    def process(
+        self,
+        depth: np.ndarray,
+        confidence: np.ndarray,
+        *,
+        timestamp: Optional[float] = None,
+        monotonic_timestamp: Optional[float] = None,
+    ) -> Optional[PoseResult]:
+        return self._adapter.process(
+            depth,
+            confidence,
+            timestamp=timestamp,
+            monotonic_timestamp=monotonic_timestamp,
+        )
 
 
 class ToFStream:
@@ -685,15 +742,17 @@ class ToFStream:
             if frame is not None:
                 self.camera.releaseFrame(frame)
             return None, None
-        depth = frame.depth_data
-        conf = frame.confidence_data
+        depth_data = frame.depth_data
+        confidence_data = frame.confidence_data
+        depth = None if depth_data is None else depth_data.copy()
+        conf = None if confidence_data is None else confidence_data.copy()
         self.camera.releaseFrame(frame)
         if depth is None or depth.size == 0 or conf is None:
             return None, None
         if self.rotate_180:
             depth = cv2.rotate(depth, cv2.ROTATE_180)
             conf = cv2.rotate(conf, cv2.ROTATE_180)
-        return depth.copy(), conf.copy()
+        return depth, conf
 
     def close(self) -> None:
         if not self._opened or self.camera is None:

@@ -4,7 +4,6 @@ import logging
 import os
 import time
 import uuid
-import json
 from pathlib import Path
 from typing import Optional
 
@@ -27,6 +26,10 @@ load_dotenv()
 
 DEVICE_FILE = Path(".device")
 DEVICE_KEY_FILE = Path(".device.key")
+
+
+class ModelInitializationError(RuntimeError):
+    """A configured local model/backend failed startup validation."""
 
 
 def write_secret_file(path: Path, value: str, console: Console) -> None:
@@ -57,14 +60,12 @@ def validate_secret_file(path: Path, console: Console) -> None:
 
 
 def get_env(name: str, *, required: bool = False, default: Optional[str] = None) -> str:
-    
     value = os.getenv(name)
     if required and (value is None or value == ""):
         logger.warning("Environment variable %s is not set; continuing with default.", name)
     if value is None or value == "":
-        with open(Path(".settings"), 'r') as f:
-            settings = json.load(f)
-            value = settings.get(name, default)
+        settings = load_local_settings()
+        value = settings.get(name, default)
         if value is None:
             return default
         return value
@@ -190,11 +191,15 @@ def run_pose_loop(
     device_key: str,
     token_value: str,
 ) -> None:
-    model_path = get_env("POSE_MODEL_PATH", required=True)
-    device_target = get_env("POSE_DEVICE", default="auto") or "auto"
+    pose_backend = get_env("POSE_BACKEND", default="yolo_v9") or "yolo_v9"
+    model_path = get_env("POSE_MODEL_PATH", default="models/pose/v9_fp32.pt")
+    device_target = get_env("POSE_DEVICE", default="cpu") or "cpu"
     width_mult = parse_float(get_env("POSE_WIDTH_MULT", default="1.15"), 1.15)
     range_mm = parse_float(get_env("POSE_RANGE_MM", default="4000"), 4000.0)
-    confidence_threshold = parse_float(get_env("POSE_CONFIDENCE_THRESHOLD", default="0.3"), 0.3)
+    pose_detection_confidence = parse_float(
+        get_env("POSE_DETECTION_CONFIDENCE", default="0.25"), 0.25
+    )
+    confidence_threshold = parse_float(get_env("POSE_CONFIDENCE_THRESHOLD", default="0.25"), 0.25)
     min_keypoints = parse_int(get_env("POSE_MIN_KEYPOINTS", default="6"), 6)
     use_softmax = parse_bool(get_env("POSE_USE_SOFTMAX", default="false"), False)
     roi_enabled = parse_bool(get_env("POSE_USE_ROI", default="true"), True)
@@ -209,7 +214,9 @@ def run_pose_loop(
     med_window = parse_int(get_env("POSE_MED_WINDOW", default="3"), 3)
     ema = parse_float(get_env("POSE_EMA", default="0.2"), 0.2)
     rotate = not parse_bool(get_env("POSE_NO_ROTATE", default="false"), False)
+    pose_filter_profile = get_env("POSE_FILTER_PROFILE", default="none") or "none"
 
+    fall_backend = get_env("FALL_BACKEND", default="legacy_gru") or "legacy_gru"
     fall_window_seconds = parse_float(get_env("FALL_WINDOW_SECONDS", default="3"), 3.0)
     fall_target_fps = parse_float(get_env("FALL_TARGET_FPS", default="8"), 8.0)
     fall_model_path = get_env("FALL_MODEL_PATH", default="")
@@ -221,6 +228,16 @@ def run_pose_loop(
     fall_seq_default = max(1, int(round(fall_window_seconds * fall_target_fps)))
     fall_sequence_length = parse_int(get_env("FALL_SEQUENCE_LENGTH", default=str(fall_seq_default)), fall_seq_default)
     fall_cooldown_seconds = parse_float(get_env("FALL_COOLDOWN_SECONDS", default="30"), 30.0)
+    fall_min_valid_ratio = parse_float(
+        get_env("FALL_MIN_VALID_FRAME_RATIO", default="0.70"), 0.70
+    )
+    fall_max_interpolation_gap = parse_float(
+        get_env("FALL_MAX_INTERPOLATION_GAP_SECONDS", default="0.25"), 0.25
+    )
+    fall_reset_gap = parse_float(get_env("FALL_RESET_GAP_SECONDS", default="1.0"), 1.0)
+    fall_reset_absence = parse_float(
+        get_env("FALL_RESET_ABSENCE_SECONDS", default="1.0"), 1.0
+    )
 
     token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=(55 * 60)), 55 * 60)
     ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=(1 * 60)), 1 * 60)
@@ -230,58 +247,68 @@ def run_pose_loop(
    
     current_settings = load_local_settings()
     console.log("Initializing pose estimator...")
-    estimator = PoseEstimator(
-        model_path,
-        device=device_target,
-        width_mult=width_mult,
-        range_mm=range_mm,
-        use_softmax=use_softmax,
-        confidence_threshold=confidence_threshold,
-        min_keypoints=min_keypoints,
-        use_roi=roi_enabled,
-        roi_confidence=roi_conf,
-        roi_depth_min=roi_depth_min,
-        roi_depth_max=roi_depth_max,
-        roi_kernel=roi_kernel,
-        roi_close=roi_close,
-        roi_dilate=roi_dilate,
-        roi_min_area=roi_min_area,
-        threads=threads,
-        med_window=med_window,
-        ema=ema,
+    try:
+        estimator = PoseEstimator(
+            model_path,
+            backend=pose_backend,
+            device=device_target,
+            detection_confidence=pose_detection_confidence,
+            width_mult=width_mult,
+            range_mm=range_mm,
+            use_softmax=use_softmax,
+            confidence_threshold=confidence_threshold,
+            min_keypoints=min_keypoints,
+            use_roi=roi_enabled,
+            roi_confidence=roi_conf,
+            roi_depth_min=roi_depth_min,
+            roi_depth_max=roi_depth_max,
+            roi_kernel=roi_kernel,
+            roi_close=roi_close,
+            roi_dilate=roi_dilate,
+            roi_min_area=roi_min_area,
+            threads=threads,
+            med_window=med_window,
+            ema=ema,
+            filter_profile=pose_filter_profile,
+        )
+
+        fall_detector = FallDetector(
+            backend=fall_backend,
+            window_seconds=fall_window_seconds,
+            target_fps=fall_target_fps,
+            model_path=fall_model_path or None,
+            model_device=fall_model_device,
+            threshold=fall_threshold,
+            min_keypoints=fall_min_kps,
+            heatmap_threshold=fall_heatmap_thresh,
+            feature_ema=fall_feature_ema,
+            sequence_length=fall_sequence_length,
+            min_valid_frame_ratio=fall_min_valid_ratio,
+            max_interpolation_gap_seconds=fall_max_interpolation_gap,
+            reset_gap_seconds=fall_reset_gap,
+            reset_absence_seconds=fall_reset_absence,
+        )
+    except Exception as exc:
+        raise ModelInitializationError(
+            f"pose backend={pose_backend} model={model_path!r}; "
+            f"fall backend={fall_backend} model={fall_model_path!r}: {exc}"
+        ) from exc
+    console.log(
+        f"Fall detector initialized: backend={fall_backend}, "
+        f"{fall_detector.sequence_length} samples at {fall_detector.target_fps:g} Hz."
     )
+    if fall_detector.classifier is None:
+        console.log("[yellow]Fall classifier intentionally disabled.[/yellow]")
+
+    notifier = NotificationDispatcher(endpoint=endpoint, device_id=device_id)
 
     console.log("Opening ToF stream...")
     stream = ToFStream(range_mm=range_mm, rotate_180=rotate)
-    if not getattr(estimator, "_model_ready", True):
-        console.log("[yellow]Pose estimator failed to initialize. Exiting pose loop.[/yellow]")
-        stream.close()
-        return
-
     if not stream.open():
         console.log("[yellow]Failed to open ToF stream. Pose loop will exit.[/yellow]")
         stream.close()
         return
     console.log("ToF stream started.")
-
-    fall_detector = FallDetector(
-        window_seconds=fall_window_seconds,
-        target_fps=fall_target_fps,
-        model_path=fall_model_path or None,
-        model_device=fall_model_device,
-        threshold=fall_threshold,
-        min_keypoints=fall_min_kps,
-        heatmap_threshold=fall_heatmap_thresh,
-        feature_ema=fall_feature_ema,
-        sequence_length=fall_sequence_length,
-    )
-    console.log(
-        f"Fall detector buffer initialized for {fall_window_seconds:.1f}s window (~{fall_detector.window_size} frames)."
-    )
-    if fall_detector.classifier is None:
-        console.log("[yellow]Fall classifier disabled (missing or invalid weights).[/yellow]")
-
-    notifier = NotificationDispatcher(endpoint=endpoint, device_id=device_id)
 
     last_token_refresh = time.time()
     last_ping = time.time()
@@ -299,7 +326,14 @@ def run_pose_loop(
                 time.sleep(0.01)
                 continue
 
-            pose_result = estimator.process(depth, conf)
+            captured_epoch = time.time()
+            captured_monotonic = time.monotonic()
+            pose_result = estimator.process(
+                depth,
+                conf,
+                timestamp=captured_epoch,
+                monotonic_timestamp=captured_monotonic,
+            )
             if pose_result is None:
                 time.sleep(0.01)
                 continue
@@ -308,6 +342,7 @@ def run_pose_loop(
             frame_counter += 1
             inference_total_ms += pose_result.inference_ms
 
+            now = time.time()
             detection = fall_detector.detect()
             if detection and detection.triggered:
                 cooldown_active = now < fall_cooldown_until
@@ -315,12 +350,11 @@ def run_pose_loop(
                     console.log("[yellow]Fall detection suppressed (cooldown active).[/yellow]")
                 else:
                     console.log(
-                        "[bold red]Fall detection triggered[/bold red] (notification pipeline not yet implemented)."
+                        "[bold red]Fall detection triggered[/bold red]."
                     )
                     notifier.handle_detection(detection, token=token_value)
                     fall_cooldown_until = now + max(0.0, fall_cooldown_seconds)
 
-            now = time.time()
             if now - last_metrics_log >= 5:
                 fps = frame_counter / (now - last_metrics_log)
                 avg_inference = (inference_total_ms / frame_counter) if frame_counter else 0.0
@@ -369,6 +403,7 @@ def run_pose_loop(
                 
     except KeyboardInterrupt:  # pragma: no cover - runtime exit
         console.log("Stopping runtime loop (Ctrl+C pressed).")
+        raise
     finally:
         stream.close()
         console.log("ToF stream closed.")
@@ -413,6 +448,9 @@ def main() -> None:
         update_uptime(ping_interval_seconds, device_id, endpoint, token_value)
         try:
             run_pose_loop(console, endpoint, device_id, device_key, token_value)
+        except ModelInitializationError as exc:
+            console.log(f"[red]Model initialization failed: {exc}[/red]")
+            raise SystemExit(1) from exc
         except KeyboardInterrupt:
             console.log("Exiting main program (Ctrl+C pressed).")
             break
