@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-import math
 from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
 
@@ -112,7 +111,6 @@ class GRUV9Backend(LegacyGRUBackend):
         feature_ema: float = 0.0,
         sequence_length: int = native_sequence_length,
         sample_fps: float = native_sample_fps,
-        decision_threshold: float,
     ) -> None:
         if int(sequence_length) != self.native_sequence_length:
             raise ValueError(
@@ -124,12 +122,6 @@ class GRUV9Backend(LegacyGRUBackend):
                 "gru_v9 requires FALL_TARGET_FPS=8.0; "
                 f"received {sample_fps!r}"
             )
-        try:
-            runtime_threshold = float(decision_threshold)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("gru_v9 decision_threshold must be finite and in [0,1]") from exc
-        if not math.isfinite(runtime_threshold) or not 0.0 <= runtime_threshold <= 1.0:
-            raise ValueError("gru_v9 decision_threshold must be finite and in [0,1]")
         try:
             actual_bytes = Path(model_path).stat().st_size
         except OSError:
@@ -161,17 +153,6 @@ class GRUV9Backend(LegacyGRUBackend):
             )
         if checkpoint.decision_threshold is None:
             raise ValueError("gru_v9 bundle v1 is missing decision_threshold")
-        if not math.isclose(
-            runtime_threshold,
-            checkpoint.decision_threshold,
-            rel_tol=0.0,
-            abs_tol=1e-6,
-        ):
-            raise ValueError(
-                "gru_v9 decision threshold mismatch: "
-                f"runtime={runtime_threshold!r}, bundle={checkpoint.decision_threshold!r} "
-                "(absolute tolerance 1e-6)"
-            )
         logger.info(
             "GRU checkpoint loaded: backend=%s format=%s model=(k=%d,f=%d,hidden=%d,mlp=%d)",
             self.backend_name,
@@ -182,14 +163,14 @@ class GRUV9Backend(LegacyGRUBackend):
             checkpoint.mlp_size,
         )
         logger.info(
-            "GRU feature contract: sequence=%d kp_conf=%s min_kps=%d ema=%s threshold=%s estimator=%s",
+            "GRU feature contract: sequence=%d kp_conf=%s min_kps=%d ema=%s estimator=%s",
             checkpoint.sequence_length,
             checkpoint.kp_conf_threshold,
             checkpoint.min_kps,
             checkpoint.ema,
-            runtime_threshold,
             checkpoint.estimator_name or "unknown",
         )
+        logger.info("GRU checkpoint benchmark threshold: %.6f", checkpoint.decision_threshold)
         self._run_smoke_inference()
 
     def score_window(self, window: FallWindow) -> Optional[BackendScore]:

@@ -24,9 +24,11 @@ publish a replacement checkpoint. Upstream metrics are context, not a Lumisafe a
 implemented as a supervised staging-demo path only; no replacement is promoted and no Raspberry Pi
 rehearsal result is claimed by this record. Its selected checkpoint is a structured GRU bundle v1:
 COCO17/six features, hidden size 128, MLP size 64, a 24-sample/8 Hz feature contract, pose schema
-9, and threshold `0.7727575898170471`. Runtime validation uses restricted CPU loading, strict
-parameter loading, explicit metadata checks, and smoke inference; it does not calculate model
-hashes. The selected checkpoint, threshold, and rollback record are documented in `models/README.md`.
+9, and benchmark threshold `0.7727575898170471`. Runtime validation uses restricted CPU loading,
+strict parameter loading, explicit metadata checks, and smoke inference; it does not calculate
+model hashes. The operational `FALL_THRESHOLD` resolves from `.settings`, then process
+environment/`.env`, then default `0.5`, and must be recorded with its source during Pi deployment.
+The selected checkpoint, threshold, and rollback record are documented in `models/README.md`.
 Complete `evaluation/artifacts.example.json`, capture consented Lumisafe data, freeze v9 replays,
 and sign numeric recall, false-alert/device-day, time-to-detect, non-inferiority, event-matching,
 duplicate-alert, objective/tie-breaker, and temporal-event-policy requirements before viewing the

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -78,12 +79,11 @@ def test_legacy_gru_still_loads_raw_state_dictionary(tmp_path):
     assert backend.score_window(make_window()) is not None
 
 
-def test_gru_v9_strict_native_contract_and_finite_score(tmp_path):
+def test_gru_v9_strict_native_contract_and_finite_score(tmp_path, caplog):
     model_path = tmp_path / "gru_v9_local.pt"
     write_bundle(model_path)
-    backend = GRUV9Backend(
-        str(model_path), device="cpu", decision_threshold=LOCKED_THRESHOLD
-    )
+    with caplog.at_level(logging.INFO, logger="src.detector.backend"):
+        backend = GRUV9Backend(str(model_path), device="cpu")
 
     assert backend.backend_name == "gru_v9"
     assert backend.sequence_length == 24
@@ -94,6 +94,7 @@ def test_gru_v9_strict_native_contract_and_finite_score(tmp_path):
     assert score is not None
     assert np.isfinite(score.raw_score)
     assert 0.0 <= score.confidence <= 1.0
+    assert "GRU checkpoint benchmark threshold: 0.772758" in caplog.text
 
 
 def test_gru_v9_rejects_raw_state_dictionary(tmp_path):
@@ -101,7 +102,7 @@ def test_gru_v9_rejects_raw_state_dictionary(tmp_path):
     write_state(model_path)
 
     with pytest.raises(ValueError, match="requires a structured GRU bundle v1"):
-        GRUV9Backend(str(model_path), device="cpu", decision_threshold=LOCKED_THRESHOLD)
+        GRUV9Backend(str(model_path), device="cpu")
 
 
 @pytest.mark.parametrize(
@@ -113,7 +114,6 @@ def test_gru_v9_rejects_non_native_temporal_settings(tmp_path, sequence_length, 
             str(tmp_path / "missing.pt"),
             sequence_length=sequence_length,
             sample_fps=sample_fps,
-            decision_threshold=LOCKED_THRESHOLD,
         )
 
 
@@ -128,7 +128,7 @@ def test_gru_v9_rejects_bundle_missing_required_field(tmp_path, field):
     write_bundle(model_path, payload)
 
     with pytest.raises(ValueError, match="missing required field"):
-        GRUV9Backend(str(model_path), device="cpu", decision_threshold=LOCKED_THRESHOLD)
+        GRUV9Backend(str(model_path), device="cpu")
 
 
 def test_gru_v9_rejects_unsupported_bundle_version(tmp_path):
@@ -138,7 +138,7 @@ def test_gru_v9_rejects_unsupported_bundle_version(tmp_path):
     write_bundle(model_path, payload)
 
     with pytest.raises(ValueError, match="format_version=2"):
-        GRUV9Backend(str(model_path), device="cpu", decision_threshold=LOCKED_THRESHOLD)
+        GRUV9Backend(str(model_path), device="cpu")
 
 
 @pytest.mark.parametrize(
@@ -156,10 +156,10 @@ def test_gru_v9_rejects_invalid_model_config(tmp_path, field, value, error):
     write_bundle(model_path, payload)
 
     with pytest.raises(ValueError, match=error):
-        GRUV9Backend(str(model_path), device="cpu", decision_threshold=LOCKED_THRESHOLD)
+        GRUV9Backend(str(model_path), device="cpu")
 
 
-def test_gru_v9_rejects_feature_and_threshold_mismatches(tmp_path):
+def test_gru_v9_rejects_feature_mismatches_but_not_operational_threshold(tmp_path):
     model_path = tmp_path / "bundle.pt"
     write_bundle(model_path)
 
@@ -168,15 +168,27 @@ def test_gru_v9_rejects_feature_and_threshold_mismatches(tmp_path):
             str(model_path),
             device="cpu",
             min_keypoints=8,
-            decision_threshold=LOCKED_THRESHOLD,
         )
-    with pytest.raises(ValueError, match="decision threshold mismatch"):
+    backend = GRUV9Backend(str(model_path), device="cpu")
+    assert backend.classifier.checkpoint.decision_threshold == LOCKED_THRESHOLD
+
+
+def test_gru_v9_still_validates_the_bundle_benchmark_threshold(tmp_path):
+    model_path = tmp_path / "invalid_threshold_bundle.pt"
+    payload = bundle_payload()
+    payload["decision_threshold"] = 1.01
+    write_bundle(model_path, payload)
+
+    with pytest.raises(ValueError, match=r"decision_threshold.*\[0.0, 1.0\]"):
+        GRUV9Backend(str(model_path), device="cpu")
+
+
+def test_gru_v9_does_not_accept_an_operational_threshold_argument(tmp_path):
+    model_path = tmp_path / "bundle.pt"
+    write_bundle(model_path)
+
+    with pytest.raises(TypeError, match="decision_threshold"):
         GRUV9Backend(str(model_path), device="cpu", decision_threshold=0.5)
-    GRUV9Backend(
-        str(model_path),
-        device="cpu",
-        decision_threshold=LOCKED_THRESHOLD + 5e-7,
-    )
 
 
 def test_gru_v9_rejects_wrong_pose_schema_and_architecture(tmp_path):
@@ -186,15 +198,13 @@ def test_gru_v9_rejects_wrong_pose_schema_and_architecture(tmp_path):
     write_bundle(schema_path, payload)
 
     with pytest.raises(ValueError, match="pose_schema_version=9"):
-        GRUV9Backend(str(schema_path), device="cpu", decision_threshold=LOCKED_THRESHOLD)
+        GRUV9Backend(str(schema_path), device="cpu")
 
     architecture_path = tmp_path / "wrong_architecture.pt"
     payload = bundle_payload(model=PoseGRUAttnClassifier(k=17, f=6, hid=128, mlp=128))
     write_bundle(architecture_path, payload)
     with pytest.raises(ValueError, match="format=bundle_v1.*mlp=64"):
-        GRUV9Backend(
-            str(architecture_path), device="cpu", decision_threshold=LOCKED_THRESHOLD
-        )
+        GRUV9Backend(str(architecture_path), device="cpu")
 
 
 def test_checkpoint_loader_uses_restricted_cpu_loading(monkeypatch, tmp_path):
@@ -222,9 +232,12 @@ def test_fall_detector_routes_gru_v9_and_exposes_readiness(tmp_path):
         model_device="cpu",
         sequence_length=24,
         target_fps=8.0,
-        threshold=LOCKED_THRESHOLD,
+        threshold=0.5,
     )
     assert detector.backend_name == "gru_v9"
+    assert detector.threshold == 0.5
+    assert detector.classifier is not None
+    assert detector.classifier.classifier.checkpoint.decision_threshold == LOCKED_THRESHOLD
     assert detector.readiness_fraction == 0.0
     assert detector.buffered_span_seconds == 0.0
 
@@ -235,7 +248,7 @@ def test_unknown_bundle_metadata_is_ignored(tmp_path):
     payload["data"] = {"opaque_provenance": "not inspected"}
     write_bundle(model_path, payload)
 
-    backend = GRUV9Backend(str(model_path), device="cpu", decision_threshold=LOCKED_THRESHOLD)
+    backend = GRUV9Backend(str(model_path), device="cpu")
     assert backend.classifier.checkpoint.estimator_name == "macchiato-v9-yolo26n-pose"
 
 
@@ -246,9 +259,7 @@ def test_local_gru_v9_bundle_preflight():
     if not model_path.is_file():
         pytest.skip("local gru_v9 staging artifact is not installed")
 
-    backend = GRUV9Backend(
-        str(model_path), device="cpu", decision_threshold=LOCKED_THRESHOLD
-    )
+    backend = GRUV9Backend(str(model_path), device="cpu")
     checkpoint = backend.classifier.checkpoint
     assert checkpoint.kind == "bundle_v1"
     assert (checkpoint.k, checkpoint.feature_dim) == (17, 6)

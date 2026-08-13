@@ -46,9 +46,11 @@ PREVIEW_ALERT_HOLD_SECONDS=3
 ```
 
 For the staged v9 demo, set `FALL_BACKEND=gru_v9`, point `FALL_MODEL_PATH` at
-`models/fall/gru_v9_local.pt`, use the locked threshold `0.7727575898170471`, and set
-`FALL_SEQUENCE_LENGTH=24` / `FALL_TARGET_FPS=8`. This backend requires the recorded structured
-GRU bundle v1; use `legacy_gru` for raw state-dictionary checkpoints. Enable the preview with
+`models/fall/gru_v9_local.pt`, and set `FALL_SEQUENCE_LENGTH=24` / `FALL_TARGET_FPS=8`. This
+backend requires the recorded structured GRU bundle v1; use `legacy_gru` for raw state-dictionary
+checkpoints. Its `0.7727575898170471` bundle threshold is benchmark metadata, not the live alert
+threshold. `FALL_THRESHOLD` is the sole settings-first exception: it resolves from `.settings`,
+then process environment/`.env`, then default `0.5`. Enable the preview with
 `PREVIEW_ENABLED=true` from a graphical desktop session. The preview displays fixed-range depth,
 the already-padded COCO17 skeleton and bbox, pose quality, collection readiness, score/threshold,
 cooldown, and FPS. Press `q` or Escape to stop the live process cleanly. The only live command remains:
@@ -57,9 +59,11 @@ cooldown, and FPS. Press `q` or Escape to stop the live process cleanly. The onl
 python main.py
 ```
 
-Process environment and `.env` values take precedence over cloud `.settings`. Consequently, a
-setting owned by the deployment environment cannot be rolled back from the cloud until that key is
-removed from the environment/`.env` and the process is restarted. Rollback is explicit: select
+Process environment and `.env` values take precedence over cloud `.settings`, except
+`FALL_THRESHOLD`, which is settings-first. Consequently, an environment-owned setting cannot be
+rolled back from the cloud until that key is removed from the environment/`.env` and the process is
+restarted. `FALL_THRESHOLD` changes instead take effect from `.settings` during the controlled
+runtime reconstruction. Rollback is explicit: select
 `POSE_BACKEND=legacy_unet` with its matching checkpoint, or retain/select `FALL_BACKEND=legacy_gru`.
 Initialization errors never select another backend automatically.
 

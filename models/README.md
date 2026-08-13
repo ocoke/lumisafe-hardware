@@ -41,8 +41,10 @@ binary is intentionally not committed:
 - minimum valid keypoints/frame: `6`
 - minimum valid frame ratio/window: `0.70`
 - feature EMA: `0.0`, pending confirmation against the exact training run manifest before demo use
-- locked decision threshold: `0.7727575898170471`
-- threshold source: `validation_lock`
+- benchmark decision threshold: `0.7727575898170471`
+- benchmark threshold source: `validation_lock`
+- operational threshold: `.settings["FALL_THRESHOLD"]`, then process environment/`.env`, then
+  default `0.5`; it is intentionally independent of the bundle benchmark threshold
 - acquisition source: `http://192.168.1.94:8000/builds/gru_v9/best.pt`
 - report sources: `test_metrics.json`, `validation_metrics.json`, `search_results.csv`, and
   `test_predictions.csv` from that artifact directory
@@ -52,8 +54,9 @@ binary is intentionally not committed:
 
 The file must be a structured GRU bundle with `format_version=1`. The runtime reads its nested
 `model_state`, requires COCO17/six-feature metadata, and constructs the recorded hidden-128,
-MLP-64 architecture before strict loading. It validates the 24/8 feature contract, recorded
-threshold, and pose schema 9 before finite `[0,1]` smoke inference. A missing or incompatible
+MLP-64 architecture before strict loading. It validates the 24/8 feature contract, finite bundle
+benchmark-threshold metadata, and pose schema 9 before finite `[0,1]` smoke inference. The live
+decision uses the independently resolved operational threshold. A missing or incompatible
 artifact fails `FALL_BACKEND=gru_v9` startup; it never falls back silently. Raw state dictionaries
 remain supported only through `FALL_BACKEND=legacy_gru`.
 

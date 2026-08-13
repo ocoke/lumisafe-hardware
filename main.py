@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 import math
 import os
@@ -33,6 +34,14 @@ DEVICE_KEY_FILE = Path(".device.key")
 
 class ModelInitializationError(RuntimeError):
     """A configured local model/backend failed startup validation."""
+
+
+@dataclass(frozen=True)
+class ResolvedThreshold:
+    """Operational fall threshold and the configuration source that selected it."""
+
+    value: float
+    source: str
 
 
 class PreviewExit(KeyboardInterrupt):
@@ -79,6 +88,43 @@ def get_env(name: str, *, required: bool = False, default: Optional[str] = None)
     if value:
         return value
     return default
+
+
+def _parse_fall_threshold(raw: object, *, source: str) -> float:
+    """Parse the operational threshold without hiding invalid authoritative settings."""
+    if isinstance(raw, bool) or raw is None:
+        raise ModelInitializationError(f"FALL_THRESHOLD from {source} must be a number in [0,1]")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ModelInitializationError(
+            f"FALL_THRESHOLD from {source} must be a number in [0,1]"
+        ) from exc
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise ModelInitializationError(
+            f"FALL_THRESHOLD from {source} must be finite and in [0,1]"
+        )
+    return value
+
+
+def resolve_fall_threshold(default: float = 0.5) -> ResolvedThreshold:
+    """Resolve only FALL_THRESHOLD with .settings taking precedence over the environment."""
+    settings = load_local_settings()
+    if not isinstance(settings, dict):
+        logger.warning("Ignoring non-object local settings while resolving FALL_THRESHOLD.")
+        settings = {}
+
+    if "FALL_THRESHOLD" in settings:
+        source = ".settings"
+        raw = settings["FALL_THRESHOLD"]
+    else:
+        raw = os.getenv("FALL_THRESHOLD")
+        if raw is None or raw == "":
+            source = "default"
+            raw = default
+        else:
+            source = "environment/.env"
+    return ResolvedThreshold(value=_parse_fall_threshold(raw, source=source), source=source)
 
 
 def ensure_device_id(console: Console) -> str:
@@ -291,7 +337,9 @@ def run_pose_loop(
     fall_target_fps = parse_float(get_env("FALL_TARGET_FPS", default="8"), 8.0)
     fall_model_path = get_env("FALL_MODEL_PATH", default="")
     fall_model_device = get_env("FALL_MODEL_DEVICE", default="auto") or "auto"
-    fall_threshold = parse_float(get_env("FALL_THRESHOLD", default="0.5"), 0.5)
+    resolved_fall_threshold = resolve_fall_threshold(default=0.5)
+    fall_threshold = resolved_fall_threshold.value
+    fall_threshold_source = resolved_fall_threshold.source
     fall_min_kps = parse_int(get_env("FALL_MODEL_MIN_KP", default=str(min_keypoints)), min_keypoints)
     fall_heatmap_thresh = parse_float(get_env("FALL_MODEL_HEATMAP_THRESH", default="0.3"), 0.30)
     fall_feature_ema = parse_float(get_env("FALL_MODEL_EMA", default="0.0"), 0.0)
@@ -317,6 +365,9 @@ def run_pose_loop(
     current_settings = load_local_settings()
     preview: Optional[DemoPreview] = None
     stream: Optional[ToFStream] = None
+    console.log(
+        f"Fall threshold resolved: value={fall_threshold:.6f} source={fall_threshold_source}"
+    )
     console.log("Initializing pose estimator...")
     try:
         estimator = PoseEstimator(
@@ -350,6 +401,7 @@ def run_pose_loop(
             model_path=fall_model_path or None,
             model_device=fall_model_device,
             threshold=fall_threshold,
+            threshold_source=fall_threshold_source,
             min_keypoints=fall_min_kps,
             heatmap_threshold=fall_heatmap_thresh,
             feature_ema=fall_feature_ema,
@@ -368,7 +420,7 @@ def run_pose_loop(
         f"Fall detector initialized: backend={fall_backend}, "
         f"model={fall_model_path or '<none>'}, "
         f"{fall_detector.sequence_length} samples at {fall_detector.target_fps:g} Hz, "
-        f"threshold={fall_detector.threshold:.16g}."
+        f"threshold={fall_detector.threshold:.16g} source={fall_detector.threshold_source}."
     )
     if fall_detector.classifier is None:
         console.log("[yellow]Fall classifier intentionally disabled.[/yellow]")

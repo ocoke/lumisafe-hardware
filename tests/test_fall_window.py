@@ -128,7 +128,12 @@ def test_legacy_pose_without_monotonic_gets_distinct_ingestion_time(monkeypatch)
 
 
 def test_valid_ratio_boundary_and_metadata():
-    instance, backend = detector(length=10, fps=10.0, min_valid_frame_ratio=0.70)
+    instance, backend = detector(
+        length=10,
+        fps=10.0,
+        min_valid_frame_ratio=0.70,
+        threshold_source=".settings",
+    )
     for index in range(10):
         instance.add_frame(pose(index / 10, present=index >= 3))
     detection = instance.detect()
@@ -137,7 +142,25 @@ def test_valid_ratio_boundary_and_metadata():
     assert detection.metadata["model_sequence_length"] == 10
     assert detection.metadata["valid_frame_ratio"] == 0.7
     assert detection.metadata["raw_score"] == 0.8
+    assert detection.metadata["threshold"] == 0.5
+    assert detection.metadata["threshold_source"] == ".settings"
     assert len(backend.windows) == 1
+
+
+def test_operational_threshold_controls_detection_independently_of_backend_metadata():
+    instance, backend = detector(length=3, fps=2.0, threshold=0.5)
+    backend.score = 0.5
+    for timestamp in (0.0, 0.5, 1.0):
+        instance.add_frame(pose(timestamp))
+    detection = instance.detect()
+    assert detection is not None and detection.triggered
+
+    below_threshold, backend = detector(length=3, fps=2.0, threshold=0.5)
+    backend.score = 0.499999
+    for timestamp in (0.0, 0.5, 1.0):
+        below_threshold.add_frame(pose(timestamp))
+    detection = below_threshold.detect()
+    assert detection is not None and not detection.triggered
 
 
 def test_numpy_dictionary_path_and_invalid_output():

@@ -60,6 +60,7 @@ class FallDetector:
         model_path: Optional[str] = None,
         model_device: str = "auto",
         threshold: float = 0.5,
+        threshold_source: str = "runtime",
         min_keypoints: int = 6,
         heatmap_threshold: float = 0.30,
         feature_ema: float = 0.0,
@@ -74,6 +75,7 @@ class FallDetector:
         self.window_seconds = float(window_seconds)
         self.target_fps = float(target_fps)
         self.threshold = float(threshold)
+        self.threshold_source = str(threshold_source)
         self.min_keypoints = int(min_keypoints)
         self.heatmap_threshold = float(heatmap_threshold)
         self.min_valid_frame_ratio = float(min_valid_frame_ratio)
@@ -136,7 +138,6 @@ class FallDetector:
                     feature_ema=feature_ema,
                     sequence_length=configured_length,
                     sample_fps=self.target_fps,
-                    decision_threshold=self.threshold,
                 )
             except Exception as exc:
                 raise RuntimeError(
@@ -171,11 +172,12 @@ class FallDetector:
         self._explicit_warning_emitted = False
         self._last_clear_log = float("-inf")
         logger.info(
-            "Fall backend=%s sequence_length=%d sample_fps=%.3f threshold=%.3f model=%s",
+            "Fall backend=%s sequence_length=%d sample_fps=%.3f threshold=%.3f source=%s model=%s",
             self.backend_name,
             self.sequence_length,
             self.target_fps,
             self.threshold,
+            self.threshold_source,
             model_path,
         )
 
@@ -563,6 +565,7 @@ class FallDetector:
             "raw_score": raw_score,
             "confidence": confidence,
             "threshold": self.threshold,
+            "threshold_source": self.threshold_source,
             "timestamp": float(window.epoch_timestamps[-1]),
             "sampling": sampling,
         }
