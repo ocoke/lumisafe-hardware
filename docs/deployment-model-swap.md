@@ -20,7 +20,10 @@ publish a replacement checkpoint. Upstream metrics are context, not a Lumisafe a
 
 ## Fall deployment status
 
-`legacy_gru` remains the production default and explicit rollback. No replacement is promoted.
+`legacy_gru` remains the production default and explicit rollback. The local `gru_v9` adapter is
+implemented as a supervised staging-demo path only; no replacement is promoted and no Raspberry Pi
+rehearsal result is claimed by this record. The selected checkpoint, validation-locked threshold,
+and rollback record are documented in `models/README.md`.
 Complete `evaluation/artifacts.example.json`, capture consented Lumisafe data, freeze v9 replays,
 and sign numeric recall, false-alert/device-day, time-to-detect, non-inferiority, event-matching,
 duplicate-alert, objective/tie-breaker, and temporal-event-policy requirements before viewing the

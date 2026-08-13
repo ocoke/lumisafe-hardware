@@ -14,6 +14,7 @@ from src.detector.backend import (
     BackendScore,
     FallClassifierBackend,
     FallWindow,
+    GRUV9Backend,
     LegacyGRUBackend,
 )
 from src.vision.pose import PoseResult
@@ -120,6 +121,26 @@ class FallDetector:
                 raise RuntimeError(
                     f"Fall backend legacy_gru failed validation for {model_path}: {exc}"
                 ) from exc
+        elif self.backend_name == "gru_v9":
+            if not model_path:
+                raise ValueError(
+                    "FALL_BACKEND=gru_v9 requires a local FALL_MODEL_PATH; use "
+                    "FALL_BACKEND=disabled to intentionally disable classification"
+                )
+            try:
+                self.classifier = GRUV9Backend(
+                    model_path,
+                    device=model_device,
+                    min_keypoints=self.min_keypoints,
+                    heatmap_threshold=heatmap_threshold,
+                    feature_ema=feature_ema,
+                    sequence_length=configured_length,
+                    sample_fps=self.target_fps,
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Fall backend gru_v9 failed validation for {model_path}: {exc}"
+                ) from exc
         else:
             raise ValueError(
                 f"Unsupported FALL_BACKEND {self.backend_name!r}; no candidate is promoted"
@@ -220,6 +241,27 @@ class FallDetector:
             and self.buffer[-1].monotonic_timestamp - self.buffer[0].monotonic_timestamp
             >= self.native_span_seconds - 1e-9
         )
+
+    @property
+    def buffered_span_seconds(self) -> float:
+        """Return the observed monotonic temporal coverage without mutating state."""
+
+        if len(self.buffer) < 2:
+            return 0.0
+        span = float(
+            self.buffer[-1].monotonic_timestamp - self.buffer[0].monotonic_timestamp
+        )
+        return max(0.0, span) if np.isfinite(span) else 0.0
+
+    @property
+    def readiness_fraction(self) -> float:
+        """Return temporal readiness for an observational preview/status surface."""
+
+        if self.classifier is None or self.is_ready():
+            return 1.0
+        if self.native_span_seconds <= 0.0:
+            return 0.0
+        return float(np.clip(self.buffered_span_seconds / self.native_span_seconds, 0.0, 1.0))
 
     def as_numpy(self) -> np.ndarray:
         if not self.buffer:

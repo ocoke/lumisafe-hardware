@@ -6,10 +6,10 @@ The Raspberry Pi device runtime starts from the repository root:
 python main.py
 ```
 
-Production uses the `yolo_v9` pose backend and keeps `legacy_gru` as the fall-classifier default
-until an offline candidate passes the locked Lumisafe-data and Raspberry Pi 5 acceptance gates.
-Models are local files; see `models/README.md`. Candidate comparison tools and their isolated
-dependencies live under `evaluation/` and are never imported by `main.py`.
+Production uses the `yolo_v9` pose backend and keeps `legacy_gru` as the fall-classifier default.
+The evaluated local `gru_v9` backend is available for a supervised staging demo only; it does not
+change the production default. Models are local files; see `models/README.md`. Candidate comparison
+tools and their isolated dependencies live under `evaluation/` and are never imported by `main.py`.
 
 Initial runtime settings:
 
@@ -33,6 +33,27 @@ FALL_MIN_VALID_FRAME_RATIO=0.70
 FALL_MAX_INTERPOLATION_GAP_SECONDS=0.25
 FALL_RESET_GAP_SECONDS=1.0
 FALL_RESET_ABSENCE_SECONDS=1.0
+
+# Optional supervised OpenCV preview; remains disabled by default for headless devices.
+PREVIEW_ENABLED=false
+PREVIEW_WINDOW_NAME=Lumisafe Fall Demo
+PREVIEW_SCALE=3
+PREVIEW_DEPTH_MIN_MM=300
+PREVIEW_DEPTH_MAX_MM=4000
+PREVIEW_SENSOR_CONFIDENCE_MIN=30
+PREVIEW_KEYPOINT_CONFIDENCE=0.30
+PREVIEW_ALERT_HOLD_SECONDS=3
+```
+
+For the staged v9 demo, set `FALL_BACKEND=gru_v9`, point `FALL_MODEL_PATH` at
+`models/fall/gru_v9_local.pt`, use the locked threshold `0.7727576494216919`, and set
+`FALL_SEQUENCE_LENGTH=24` / `FALL_TARGET_FPS=8`. Enable the preview with `PREVIEW_ENABLED=true`
+from a graphical desktop session. The preview displays fixed-range depth, the already-padded
+COCO17 skeleton and bbox, pose quality, collection readiness, score/threshold, cooldown, and FPS.
+Press `q` or Escape to stop the live process cleanly. The only live command remains:
+
+```bash
+python main.py
 ```
 
 Process environment and `.env` values take precedence over cloud `.settings`. Consequently, a

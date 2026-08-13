@@ -21,6 +21,21 @@ def test_environment_precedes_settings(tmp_path, monkeypatch):
     assert main.get_env("SAMPLE_SETTING", default="fallback") == "environment"
 
 
+def test_preview_is_disabled_without_highgui_and_validates_enabled_settings(monkeypatch):
+    monkeypatch.delenv("PREVIEW_ENABLED", raising=False)
+    enabled, config = main.load_preview_config()
+    assert not enabled and config is None
+
+    monkeypatch.setenv("PREVIEW_ENABLED", "true")
+    monkeypatch.setenv("PREVIEW_SCALE", "0")
+    try:
+        main.load_preview_config()
+    except main.ModelInitializationError as exc:
+        assert "PREVIEW_SCALE" in str(exc)
+    else:
+        raise AssertionError("expected invalid enabled preview settings to fail")
+
+
 def test_camera_buffers_are_copied_before_release(monkeypatch):
     events = []
 

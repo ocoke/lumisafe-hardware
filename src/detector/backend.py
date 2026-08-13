@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
+from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
 
 import numpy as np
 
 from src.detector.detector import PoseFallClassifier
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -66,7 +71,7 @@ class LegacyGRUBackend:
         smoke_present = np.ones((self.sequence_length,), dtype=np.float32)
         smoke_score = float(self.classifier.score(smoke_xy, smoke_conf, smoke_present))
         if not np.isfinite(smoke_score) or not 0.0 <= smoke_score <= 1.0:
-            raise ValueError(f"legacy GRU smoke inference returned {smoke_score!r}")
+            raise ValueError(f"GRU smoke inference returned {smoke_score!r}")
 
     def score_window(self, window: FallWindow) -> Optional[BackendScore]:
         if window.xy.shape != (self.sequence_length, 17, 2):
@@ -80,3 +85,69 @@ class LegacyGRUBackend:
         if not np.isfinite(raw):
             return None
         return BackendScore(raw_score=raw, confidence=float(np.clip(raw, 0.0, 1.0)))
+
+
+class GRUV9Backend(LegacyGRUBackend):
+    """Named staging adapter for the evaluated v9 GRU feature/model contract."""
+
+    backend_name = "gru_v9"
+    native_sequence_length = 24
+    native_sample_fps = 8.0
+    expected_model_bytes = 494_909
+
+    def __init__(
+        self,
+        model_path: str,
+        *,
+        device: str = "auto",
+        min_keypoints: int = 6,
+        heatmap_threshold: float = 0.30,
+        feature_ema: float = 0.0,
+        sequence_length: int = native_sequence_length,
+        sample_fps: float = native_sample_fps,
+    ) -> None:
+        if int(sequence_length) != self.native_sequence_length:
+            raise ValueError(
+                "gru_v9 requires FALL_SEQUENCE_LENGTH=24; "
+                f"received {sequence_length!r}"
+            )
+        if float(sample_fps) != self.native_sample_fps:
+            raise ValueError(
+                "gru_v9 requires FALL_TARGET_FPS=8.0; "
+                f"received {sample_fps!r}"
+            )
+        try:
+            actual_bytes = Path(model_path).stat().st_size
+        except OSError:
+            actual_bytes = None
+        if actual_bytes is not None and actual_bytes != self.expected_model_bytes:
+            logger.warning(
+                "gru_v9 model size is %d bytes; benchmark artifact record is %d bytes "
+                "(informational warning only)",
+                actual_bytes,
+                self.expected_model_bytes,
+            )
+        super().__init__(
+            model_path,
+            device=device,
+            min_keypoints=min_keypoints,
+            heatmap_threshold=heatmap_threshold,
+            feature_ema=feature_ema,
+            sequence_length=self.native_sequence_length,
+            sample_fps=self.native_sample_fps,
+        )
+
+    def score_window(self, window: FallWindow) -> Optional[BackendScore]:
+        score = super().score_window(window)
+        if score is None or not 0.0 <= score.raw_score <= 1.0:
+            return None
+        return score
+
+
+__all__ = [
+    "BackendScore",
+    "FallClassifierBackend",
+    "FallWindow",
+    "GRUV9Backend",
+    "LegacyGRUBackend",
+]

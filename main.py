@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -16,6 +18,7 @@ import src.app.token as token
 from src.app.fall import FallDetector
 from src.app.notify import NotificationDispatcher
 from src.vision.pose import PoseEstimator, ToFStream
+from src.vision.preview import DemoPreview, PreviewConfig, PreviewState
 from src.app.ping import ping as ping_server, update_uptime
 from src.app.cloud_settings import fetch_cloud_settings, store_cloud_settings, upload_cloud_settings, load_local_settings
 
@@ -30,6 +33,10 @@ DEVICE_KEY_FILE = Path(".device.key")
 
 class ModelInitializationError(RuntimeError):
     """A configured local model/backend failed startup validation."""
+
+
+class PreviewExit(KeyboardInterrupt):
+    """The operator requested a clean terminal exit from the live preview."""
 
 
 def write_secret_file(path: Path, value: str, console: Console) -> None:
@@ -184,6 +191,69 @@ def parse_bool(value: str | bool, default: bool) -> bool:
     return value.lower() in {"1", "true", "yes", "on"}
 
 
+def _strict_preview_float(name: str, value: object) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number; received {value!r}") from exc
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite; received {value!r}")
+    return result
+
+
+def _strict_preview_int(name: str, value: object) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be an integer; received {value!r}") from exc
+
+
+def load_preview_config() -> tuple[bool, Optional[PreviewConfig]]:
+    """Parse preview settings and validate them only when preview is enabled."""
+
+    enabled = parse_bool(get_env("PREVIEW_ENABLED", default="false"), False)
+    if not enabled:
+        return False, None
+    try:
+        config = PreviewConfig(
+            window_name=str(get_env("PREVIEW_WINDOW_NAME", default="Lumisafe Fall Demo")),
+            scale=_strict_preview_int("PREVIEW_SCALE", get_env("PREVIEW_SCALE", default="3")),
+            depth_min_mm=_strict_preview_float(
+                "PREVIEW_DEPTH_MIN_MM", get_env("PREVIEW_DEPTH_MIN_MM", default="300")
+            ),
+            depth_max_mm=_strict_preview_float(
+                "PREVIEW_DEPTH_MAX_MM", get_env("PREVIEW_DEPTH_MAX_MM", default="4000")
+            ),
+            sensor_confidence_min=_strict_preview_int(
+                "PREVIEW_SENSOR_CONFIDENCE_MIN",
+                get_env("PREVIEW_SENSOR_CONFIDENCE_MIN", default="30"),
+            ),
+            keypoint_confidence=_strict_preview_float(
+                "PREVIEW_KEYPOINT_CONFIDENCE",
+                get_env("PREVIEW_KEYPOINT_CONFIDENCE", default="0.30"),
+            ),
+            alert_hold_seconds=_strict_preview_float(
+                "PREVIEW_ALERT_HOLD_SECONDS",
+                get_env("PREVIEW_ALERT_HOLD_SECONDS", default="3"),
+            ),
+        )
+    except ValueError as exc:
+        raise ModelInitializationError(f"Invalid preview configuration: {exc}") from exc
+    return True, config
+
+
+def _require_graphical_display() -> None:
+    """Fail before camera acquisition when Linux has no HighGUI display session."""
+
+    if sys.platform.startswith("linux") and not (
+        os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")
+    ):
+        raise ModelInitializationError(
+            "PREVIEW_ENABLED=true requires a graphical Linux session with DISPLAY or "
+            "WAYLAND_DISPLAY"
+        )
+
+
 def run_pose_loop(
     console: Console,
     endpoint: str,
@@ -242,10 +312,11 @@ def run_pose_loop(
     token_refresh_interval = parse_int(get_env("TOKEN_REFRESH_INTERVAL", default=(55 * 60)), 55 * 60)
     ping_interval_seconds = parse_int(get_env("PING_INTERVAL_SECONDS", default=(1 * 60)), 1 * 60)
     update_settings_interval_seconds = parse_int(get_env("UPDATE_SETTINGS_INTERVAL_SECONDS", default=(1 * 30)), 1 * 30)
-    
 
-   
+    preview_enabled, preview_config = load_preview_config()
     current_settings = load_local_settings()
+    preview: Optional[DemoPreview] = None
+    stream: Optional[ToFStream] = None
     console.log("Initializing pose estimator...")
     try:
         estimator = PoseEstimator(
@@ -295,19 +366,52 @@ def run_pose_loop(
         ) from exc
     console.log(
         f"Fall detector initialized: backend={fall_backend}, "
-        f"{fall_detector.sequence_length} samples at {fall_detector.target_fps:g} Hz."
+        f"model={fall_model_path or '<none>'}, "
+        f"{fall_detector.sequence_length} samples at {fall_detector.target_fps:g} Hz, "
+        f"threshold={fall_detector.threshold:.16g}."
     )
     if fall_detector.classifier is None:
         console.log("[yellow]Fall classifier intentionally disabled.[/yellow]")
 
+    if preview_enabled and preview_config is not None:
+        try:
+            _require_graphical_display()
+            preview = DemoPreview(preview_config)
+            # Open the window before acquiring the camera so display failures are startup failures.
+            open_preview = getattr(preview, "open", None)
+            if callable(open_preview):
+                open_preview()
+        except ModelInitializationError:
+            if preview is not None:
+                preview.close()
+            raise
+        except Exception as exc:
+            if preview is not None:
+                preview.close()
+            raise ModelInitializationError(f"Preview failed startup validation: {exc}") from exc
+    console.log(
+        f"Preview: enabled={str(preview_enabled).lower()}"
+        + (f", window={preview_config.window_name!r}, scale={preview_config.scale}" if preview_config else "")
+    )
+
     notifier = NotificationDispatcher(endpoint=endpoint, device_id=device_id)
 
     console.log("Opening ToF stream...")
-    stream = ToFStream(range_mm=range_mm, rotate_180=rotate)
-    if not stream.open():
-        console.log("[yellow]Failed to open ToF stream. Pose loop will exit.[/yellow]")
-        stream.close()
-        return
+    try:
+        stream = ToFStream(range_mm=range_mm, rotate_180=rotate)
+        if not stream.open():
+            console.log("[yellow]Failed to open ToF stream. Pose loop will exit.[/yellow]")
+            stream.close()
+            if preview is not None:
+                preview.close()
+            return
+    except Exception:
+        if stream is not None:
+            stream.close()
+        if preview is not None:
+            preview.close()
+            preview = None
+        raise
     console.log("ToF stream started.")
 
     last_token_refresh = time.time()
@@ -317,6 +421,8 @@ def run_pose_loop(
     last_metrics_log = time.time()
     frame_counter = 0
     inference_total_ms = 0.0
+    latest_loop_fps = 0.0
+    preview_alert_until_monotonic = 0.0
 
     console.log("Starting main inference loop. Press Ctrl+C to exit.")
     try:
@@ -345,6 +451,11 @@ def run_pose_loop(
             now = time.time()
             detection = fall_detector.detect()
             if detection and detection.triggered:
+                if preview_config is not None:
+                    preview_alert_until_monotonic = max(
+                        preview_alert_until_monotonic,
+                        time.monotonic() + preview_config.alert_hold_seconds,
+                    )
                 cooldown_active = now < fall_cooldown_until
                 if cooldown_active:
                     console.log("[yellow]Fall detection suppressed (cooldown active).[/yellow]")
@@ -355,11 +466,40 @@ def run_pose_loop(
                     notifier.handle_detection(detection, token=token_value)
                     fall_cooldown_until = now + max(0.0, fall_cooldown_seconds)
 
+            if preview is not None:
+                try:
+                    preview_frame = preview.compose(
+                        depth,
+                        conf,
+                        pose_result,
+                        detection,
+                        PreviewState(
+                            loop_fps=latest_loop_fps,
+                            readiness_fraction=fall_detector.readiness_fraction,
+                            fall_threshold=fall_detector.threshold,
+                            cooldown_remaining_seconds=max(0.0, fall_cooldown_until - now),
+                            classifier_enabled=fall_detector.classifier is not None,
+                            alert_latched=time.monotonic() < preview_alert_until_monotonic,
+                            pose_backend=pose_backend,
+                            fall_backend=fall_backend,
+                        ),
+                    )
+                    if not preview.show(preview_frame):
+                        raise PreviewExit()
+                except PreviewExit:
+                    raise
+                except Exception as exc:
+                    console.log(
+                        f"[yellow]Preview disabled after a rendering error; sensing continues: {exc}[/yellow]"
+                    )
+                    preview.close()
+                    preview = None
+
             if now - last_metrics_log >= 5:
-                fps = frame_counter / (now - last_metrics_log)
+                latest_loop_fps = frame_counter / (now - last_metrics_log)
                 avg_inference = (inference_total_ms / frame_counter) if frame_counter else 0.0
                 console.log(
-                    f"Pose pipeline running at {fps:.2f} FPS (avg inference {avg_inference:.2f} ms, valid kp {pose_result.valid_keypoints})."
+                    f"Pose pipeline running at {latest_loop_fps:.2f} FPS (avg inference {avg_inference:.2f} ms, valid kp {pose_result.valid_keypoints})."
                 )
                 frame_counter = 0
                 inference_total_ms = 0.0
@@ -401,12 +541,18 @@ def run_pose_loop(
                     console.log("[yellow]Failed to update cloud settings.[/yellow]")
                 last_settings_update = now
                 
+    except PreviewExit:  # pragma: no cover - runtime exit
+        raise
     except KeyboardInterrupt:  # pragma: no cover - runtime exit
         console.log("Stopping runtime loop (Ctrl+C pressed).")
         raise
     finally:
-        stream.close()
-        console.log("ToF stream closed.")
+        if stream is not None:
+            stream.close()
+            console.log("ToF stream closed.")
+        if preview is not None:
+            preview.close()
+            console.log("Preview closed.")
 
 
 def main() -> None:
@@ -451,6 +597,9 @@ def main() -> None:
         except ModelInitializationError as exc:
             console.log(f"[red]Model initialization failed: {exc}[/red]")
             raise SystemExit(1) from exc
+        except PreviewExit:
+            console.log("Exiting main program (preview closed by operator).")
+            break
         except KeyboardInterrupt:
             console.log("Exiting main program (Ctrl+C pressed).")
             break

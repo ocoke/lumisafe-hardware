@@ -66,6 +66,21 @@ def test_readiness_uses_span_and_target_times_for_native_lengths():
         np.testing.assert_allclose(window.monotonic_timestamps, np.arange(length) / 8.0)
 
 
+def test_preview_readiness_properties_are_observational_and_clipped():
+    instance, _ = detector(length=3, fps=2.0)
+    instance.add_frame(pose(0.0))
+    assert instance.buffered_span_seconds == 0.0
+    assert instance.readiness_fraction == 0.0
+    instance.add_frame(pose(0.5))
+    assert np.isclose(instance.buffered_span_seconds, 0.5)
+    assert np.isclose(instance.readiness_fraction, 0.5)
+    before = len(instance.buffer)
+    instance.add_frame(pose(1.0))
+    assert instance.is_ready()
+    assert instance.readiness_fraction == 1.0
+    assert len(instance.buffer) == before + 1
+
+
 def test_short_gap_interpolates_and_long_gap_stays_missing():
     instance, _ = detector(length=3, fps=10.0, max_interpolation_gap_seconds=0.25)
     instance.add_frame(pose(0.0, x=0.0))
