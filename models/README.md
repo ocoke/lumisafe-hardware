@@ -41,16 +41,21 @@ binary is intentionally not committed:
 - minimum valid keypoints/frame: `6`
 - minimum valid frame ratio/window: `0.70`
 - feature EMA: `0.0`, pending confirmation against the exact training run manifest before demo use
-- locked decision threshold: `0.7727576494216919`
+- locked decision threshold: `0.7727575898170471`
 - threshold source: `validation_lock`
-- acquisition source/date: **pending exact local training/evaluation run or artifact registry entry and copy date**
+- acquisition source: `http://192.168.1.94:8000/builds/gru_v9/best.pt`
+- report sources: `test_metrics.json`, `validation_metrics.json`, `search_results.csv`, and
+  `test_predictions.csv` from that artifact directory
+- acquisition date: **record the actual local copy date**
 - pose source: the exact `v9_fp32.pt` record and v9 settings used for the frozen replay
 - model/data rights and provenance: **pending release-owner confirmation**
 
-The file must be the raw state dictionary accepted by `PoseGRUAttnClassifier`; do not substitute a
-training bundle or a similarly named checkpoint. Startup performs a strict state-dictionary load,
-native 24/8 contract validation, and finite `[0,1]` smoke inference. A missing or incompatible
-artifact fails `FALL_BACKEND=gru_v9` startup; it never falls back silently.
+The file must be a structured GRU bundle with `format_version=1`. The runtime reads its nested
+`model_state`, requires COCO17/six-feature metadata, and constructs the recorded hidden-128,
+MLP-64 architecture before strict loading. It validates the 24/8 feature contract, recorded
+threshold, and pose schema 9 before finite `[0,1]` smoke inference. A missing or incompatible
+artifact fails `FALL_BACKEND=gru_v9` startup; it never falls back silently. Raw state dictionaries
+remain supported only through `FALL_BACKEND=legacy_gru`.
 
 ### Legacy rollback record
 

@@ -1,7 +1,10 @@
 """Fall detection dataset, model, and runtime helpers."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 import logging
+import math
 import random
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
@@ -427,6 +430,267 @@ class PoseGRUAttnClassifier(nn.Module):
 
 # ----------------------------- Runtime inference ----------------------------- #
 
+_GRU_LEGACY_HIDDEN_SIZE = 128
+_GRU_LEGACY_MLP_SIZE = 128
+_GRU_MAX_ARCHITECTURE_SIZE = 4096
+
+
+@dataclass(frozen=True)
+class _GRUCheckpoint:
+    """Normalized metadata for supported GRU checkpoint formats."""
+
+    state_dict: Mapping[str, torch.Tensor]
+    kind: str
+    format_version: Optional[int]
+    k: int
+    feature_dim: int
+    hidden_size: int
+    mlp_size: int
+    dropout: float
+    sequence_length: Optional[int]
+    kp_conf_threshold: Optional[float]
+    min_kps: Optional[int]
+    ema: Optional[float]
+    decision_threshold: Optional[float]
+    estimator_name: Optional[str]
+    pose_schema_version: Optional[int]
+
+
+def _is_raw_state_dict(value: object) -> bool:
+    """Return whether *value* is the legacy all-tensor state-dictionary format."""
+    return (
+        isinstance(value, Mapping)
+        and bool(value)
+        and all(isinstance(key, str) and isinstance(tensor, torch.Tensor) for key, tensor in value.items())
+    )
+
+
+def _require_mapping(value: object, field: str) -> Mapping[object, object]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"GRU bundle field {field!r} must be a mapping")
+    return value
+
+
+def _require_int(value: object, field: str, *, minimum: int, maximum: Optional[int] = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"GRU bundle field {field!r} must be an integer")
+    if value < minimum or (maximum is not None and value > maximum):
+        bounds = f">= {minimum}" if maximum is None else f"in [{minimum}, {maximum}]"
+        raise ValueError(f"GRU bundle field {field!r} must be {bounds}; received {value!r}")
+    return value
+
+
+def _require_float(
+    value: object,
+    field: str,
+    *,
+    minimum: float,
+    maximum: float,
+    include_maximum: bool = True,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"GRU bundle field {field!r} must be a finite number")
+    converted = float(value)
+    if not math.isfinite(converted):
+        raise ValueError(f"GRU bundle field {field!r} must be finite")
+    valid_maximum = converted <= maximum if include_maximum else converted < maximum
+    if converted < minimum or not valid_maximum:
+        right_bracket = "]" if include_maximum else ")"
+        raise ValueError(
+            f"GRU bundle field {field!r} must be in [{minimum}, {maximum}{right_bracket}; "
+            f"received {converted!r}"
+        )
+    return converted
+
+
+def _parse_gru_bundle_v1(bundle: Mapping[object, object]) -> _GRUCheckpoint:
+    required_fields = (
+        "format_version",
+        "model_state",
+        "model_config",
+        "feature_config",
+        "decision_threshold",
+        "estimator",
+    )
+    for field in required_fields:
+        if field not in bundle:
+            raise ValueError(f"GRU bundle v1 is missing required field {field!r}")
+
+    format_version = _require_int(bundle["format_version"], "format_version", minimum=1)
+    if format_version != 1:
+        raise ValueError(f"unsupported GRU bundle format_version={format_version!r}; expected 1")
+
+    model_state = _require_mapping(bundle["model_state"], "model_state")
+    if not _is_raw_state_dict(model_state):
+        raise ValueError(
+            "GRU bundle field 'model_state' must be a non-empty mapping of string keys to tensors"
+        )
+    model_config = _require_mapping(bundle["model_config"], "model_config")
+    feature_config = _require_mapping(bundle["feature_config"], "feature_config")
+    estimator = _require_mapping(bundle["estimator"], "estimator")
+
+    def required(mapping: Mapping[object, object], field: str, parent: str) -> object:
+        if field not in mapping:
+            raise ValueError(f"GRU bundle v1 is missing required field {parent}.{field}")
+        return mapping[field]
+
+    k = _require_int(required(model_config, "k", "model_config"), "model_config.k", minimum=1)
+    feature_dim = _require_int(
+        required(model_config, "f", "model_config"), "model_config.f", minimum=1
+    )
+    if k != NUM_KEYPOINTS:
+        raise ValueError(f"GRU bundle model_config.k must be {NUM_KEYPOINTS}; received {k}")
+    if feature_dim != FEATURE_DIM:
+        raise ValueError(
+            f"GRU bundle model_config.f must be {FEATURE_DIM}; received {feature_dim}"
+        )
+    hidden_size = _require_int(
+        required(model_config, "hidden_size", "model_config"),
+        "model_config.hidden_size",
+        minimum=1,
+        maximum=_GRU_MAX_ARCHITECTURE_SIZE,
+    )
+    mlp_size = _require_int(
+        required(model_config, "mlp_size", "model_config"),
+        "model_config.mlp_size",
+        minimum=1,
+        maximum=_GRU_MAX_ARCHITECTURE_SIZE,
+    )
+    dropout = _require_float(
+        required(model_config, "dropout", "model_config"),
+        "model_config.dropout",
+        minimum=0.0,
+        maximum=1.0,
+        include_maximum=False,
+    )
+
+    sequence_length = _require_int(
+        required(feature_config, "sequence_length", "feature_config"),
+        "feature_config.sequence_length",
+        minimum=1,
+    )
+    kp_conf_threshold = _require_float(
+        required(feature_config, "kp_conf_threshold", "feature_config"),
+        "feature_config.kp_conf_threshold",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    min_kps = _require_int(
+        required(feature_config, "min_kps", "feature_config"),
+        "feature_config.min_kps",
+        minimum=0,
+        maximum=NUM_KEYPOINTS,
+    )
+    ema = _require_float(
+        required(feature_config, "ema", "feature_config"),
+        "feature_config.ema",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    decision_threshold = _require_float(
+        bundle["decision_threshold"], "decision_threshold", minimum=0.0, maximum=1.0
+    )
+    pose_schema_version = _require_int(
+        required(estimator, "pose_schema_version", "estimator"),
+        "estimator.pose_schema_version",
+        minimum=1,
+    )
+    estimator_name = estimator.get("name")
+    if estimator_name is not None and not isinstance(estimator_name, str):
+        raise ValueError("GRU bundle field 'estimator.name' must be a string when present")
+
+    return _GRUCheckpoint(
+        state_dict=model_state,
+        kind="bundle_v1",
+        format_version=format_version,
+        k=k,
+        feature_dim=feature_dim,
+        hidden_size=hidden_size,
+        mlp_size=mlp_size,
+        dropout=dropout,
+        sequence_length=sequence_length,
+        kp_conf_threshold=kp_conf_threshold,
+        min_kps=min_kps,
+        ema=ema,
+        decision_threshold=decision_threshold,
+        estimator_name=estimator_name,
+        pose_schema_version=pose_schema_version,
+    )
+
+
+def _load_gru_checkpoint(path: Path, *, legacy_dropout: float = 0.10) -> _GRUCheckpoint:
+    """Load a raw legacy state dictionary or validated version-1 GRU bundle safely."""
+    try:
+        loaded = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as exc:
+        raise ValueError(
+            "Unable to load GRU checkpoint with PyTorch's restricted weights-only loader; "
+            "use a trusted raw state_dict or bundle v1 compatible with weights_only=True"
+        ) from exc
+
+    if _is_raw_state_dict(loaded):
+        return _GRUCheckpoint(
+            state_dict=loaded,
+            kind="raw_state_dict",
+            format_version=None,
+            k=NUM_KEYPOINTS,
+            feature_dim=FEATURE_DIM,
+            hidden_size=_GRU_LEGACY_HIDDEN_SIZE,
+            mlp_size=_GRU_LEGACY_MLP_SIZE,
+            dropout=float(legacy_dropout),
+            sequence_length=None,
+            kp_conf_threshold=None,
+            min_kps=None,
+            ema=None,
+            decision_threshold=None,
+            estimator_name=None,
+            pose_schema_version=None,
+        )
+    bundle_markers = {
+        "format_version",
+        "model_state",
+        "model_config",
+        "feature_config",
+        "decision_threshold",
+        "estimator",
+    }
+    if isinstance(loaded, Mapping) and any(field in loaded for field in bundle_markers):
+        return _parse_gru_bundle_v1(loaded)
+    raise ValueError("unsupported GRU checkpoint: expected raw state_dict or bundle v1")
+
+
+def _validate_runtime_feature_contract(
+    checkpoint: _GRUCheckpoint,
+    *,
+    sequence_length: int,
+    heatmap_threshold: float,
+    min_kps: int,
+    feature_ema: float,
+) -> None:
+    """Reject preprocessing differences from a versioned bundle's recorded contract."""
+    if checkpoint.kind != "bundle_v1":
+        return
+
+    comparisons = (
+        ("sequence_length", checkpoint.sequence_length, sequence_length, False),
+        ("kp_conf_threshold", checkpoint.kp_conf_threshold, heatmap_threshold, True),
+        ("min_kps", checkpoint.min_kps, min_kps, False),
+        ("ema", checkpoint.ema, feature_ema, True),
+    )
+    for field, bundle_value, runtime_value, is_float in comparisons:
+        if is_float:
+            matches = math.isclose(
+                float(bundle_value), float(runtime_value), rel_tol=0.0, abs_tol=1e-6
+            )
+        else:
+            matches = bundle_value == runtime_value
+        if not matches:
+            raise ValueError(
+                f"GRU bundle feature_config.{field}={bundle_value!r} conflicts with "
+                f"runtime {field}={runtime_value!r}"
+            )
+
+
 class PoseFallClassifier:
     """Loads a GRU fall model checkpoint and scores incoming pose sequences."""
 
@@ -461,9 +725,30 @@ class PoseFallClassifier:
         self.feature_ema = float(feature_ema)
         self.sequence_length = max(1, int(sequence_length))
 
-        self.model = PoseGRUAttnClassifier(k=NUM_KEYPOINTS, f=FEATURE_DIM, dropout=dropout).to(self.device)
-        state = torch.load(str(self.model_path), map_location=self.device)
-        self.model.load_state_dict(state)
+        self.checkpoint = _load_gru_checkpoint(self.model_path, legacy_dropout=dropout)
+        _validate_runtime_feature_contract(
+            self.checkpoint,
+            sequence_length=self.sequence_length,
+            heatmap_threshold=self.heatmap_threshold,
+            min_kps=self.min_kps,
+            feature_ema=self.feature_ema,
+        )
+        self.model = PoseGRUAttnClassifier(
+            k=self.checkpoint.k,
+            f=self.checkpoint.feature_dim,
+            hid=self.checkpoint.hidden_size,
+            mlp=self.checkpoint.mlp_size,
+            dropout=self.checkpoint.dropout,
+        ).to(self.device)
+        try:
+            self.model.load_state_dict(self.checkpoint.state_dict, strict=True)
+        except RuntimeError as exc:
+            raise ValueError(
+                "GRU checkpoint strict load failed "
+                f"(format={self.checkpoint.kind}, k={self.checkpoint.k}, "
+                f"f={self.checkpoint.feature_dim}, hidden={self.checkpoint.hidden_size}, "
+                f"mlp={self.checkpoint.mlp_size}): {exc}"
+            ) from exc
         self.model.eval()
 
     def _frame_mask(self, kp_conf: np.ndarray, present: np.ndarray) -> np.ndarray:

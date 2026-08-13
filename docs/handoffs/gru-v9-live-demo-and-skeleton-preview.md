@@ -23,7 +23,7 @@ Do not spend the demo milestone making PP-Human run on macOS, and do not promote
 | `punpayut_transformer_tflite30` | complete | **0.8667** | 0.2031 | 0.3291 | 0.3929 | 0.6071 | 0.2395 | 0.1946 | **0.444 ms** | **320,912 B** | Reject for this demo |
 | `pphuman_stgcn_pretrained` | runtime unavailable | — | — | — | — | — | — | — | — | 13,526,946 B | Defer; not a demo blocker |
 
-At the validation-locked threshold `0.7727576494216919`, the selected GRU produced `TP=17`, `TN=137`, `FP=31`, and `FN=13` over 198 benchmark samples. Compared with TSSTG, it found two more positives, missed two fewer positives, produced one fewer false alarm, ran about 9.4 times faster on the benchmark Mac, and used about one-fiftieth of the model storage. TSSTG also has unresolved repository/checkpoint licensing and must remain evaluation-only.
+At the validation-locked threshold `0.7727575898170471`, the selected GRU produced `TP=17`, `TN=137`, `FP=31`, and `FN=13` over 198 benchmark samples. Compared with TSSTG, it found two more positives, missed two fewer positives, produced one fewer false alarm, ran about 9.4 times faster on the benchmark Mac, and used about one-fiftieth of the model storage. TSSTG also has unresolved repository/checkpoint licensing and must remain evaluation-only.
 
 The latency breakdown also favors a low-risk GRU staging swap. These are Mac CPU measurements only:
 
@@ -100,7 +100,7 @@ The current repository already has most of the required model path:
 - `src/vision/pose.py::PoseEstimator` emits `PoseResult` with gated COCO17 keypoints, confidences, person presence, bbox, epoch time, and monotonic capture time.
 - `src/app/fall.py::FallDetector` resamples source poses by monotonic timestamp and builds a `FallWindow` with native 24-by-8 Hz semantics.
 - `src/detector/backend.py::LegacyGRUBackend` already calls `PoseFallClassifier`, whose feature/model contract appears to match benchmark adapter `gru_v9_features_v1`; the exact run manifest and strict checkpoint load must confirm that match before staging.
-- `src/detector/detector.py::PoseFallClassifier` strictly loads a raw state dictionary for the `PoseGRUAttnClassifier` architecture and applies `build_sequence_features()`.
+- `src/detector/detector.py::PoseFallClassifier` safely loads either a raw legacy state dictionary or a validated GRU bundle v1, then applies `build_sequence_features()`. See [the bundle-runtime corrective handoff](gru-v9-bundle-checkpoint-runtime-fix.md) for the v9 bundle contract.
 - `NotificationDispatcher` consumes the unchanged `FallDetectionResult` boundary.
 
 The production gap is naming and controlled promotion: `FallDetector` accepts only `disabled` or `legacy_gru`, even though the new local GRU uses the same runtime family. The visualization gap is also narrow: OpenCV is already a production dependency, and the runtime already has the depth, confidence, pose, fall result, and timing needed to compose an overlay.
@@ -132,12 +132,14 @@ The file is a deployment input and remains ignored by Git. Record the following 
 | Minimum valid keypoints/frame | `6` |
 | Minimum valid frame ratio/window | `0.70` |
 | Feature EMA | the value used in the benchmark; expected `0.0`, but confirm from the run manifest |
-| Decision threshold | `0.7727576494216919` |
+| Decision threshold | `0.7727575898170471` |
 | Threshold source | `validation_lock` |
 | Pose source | exact `v9_fp32.pt` record and v9 settings used for the frozen replay |
 | Training-data/model rights | owner, permitted use, redistribution decision, and dataset provenance |
 
-Do not copy an arbitrary similarly named training checkpoint. Current loading is strict: the artifact must be the raw state dictionary expected by `PoseGRUAttnClassifier`, not a training bundle containing optimizer state unless the successful evaluator used that same form.
+Do not copy an arbitrary similarly named training checkpoint. The selected artifact is a structured
+GRU bundle v1: its nested state dictionary, recorded 128/64 architecture, feature configuration,
+threshold, and pose schema must all match runtime settings. See [the corrective handoff](gru-v9-bundle-checkpoint-runtime-fix.md).
 
 The evaluated feature contract must remain unchanged:
 
@@ -362,7 +364,7 @@ FALL_MODEL_DEVICE=cpu
 FALL_WINDOW_SECONDS=3
 FALL_TARGET_FPS=8
 FALL_SEQUENCE_LENGTH=24
-FALL_THRESHOLD=0.7727576494216919
+FALL_THRESHOLD=0.7727575898170471
 FALL_MODEL_MIN_KP=6
 FALL_MODEL_HEATMAP_THRESH=0.30
 FALL_MODEL_EMA=0.0
@@ -493,7 +495,7 @@ Mac classifier timings are not target-device evidence. Run the staged backend an
 
 Demo gate:
 
-1. runtime starts only with `python main.py` and logs `FALL_BACKEND=gru_v9` plus threshold `0.7727576494216919`;
+1. runtime starts only with `python main.py` and logs `FALL_BACKEND=gru_v9` plus threshold `0.7727575898170471`;
 2. preview opens when enabled and no HighGUI call occurs when disabled;
 3. skeleton/bbox alignment is visually correct at all canvas edges and after the configured 180-degree sensor rotation;
 4. after about 2.875 seconds of usable temporal coverage, display changes from collecting to a real score or explicit no-decision;

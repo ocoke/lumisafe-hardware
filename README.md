@@ -46,11 +46,12 @@ PREVIEW_ALERT_HOLD_SECONDS=3
 ```
 
 For the staged v9 demo, set `FALL_BACKEND=gru_v9`, point `FALL_MODEL_PATH` at
-`models/fall/gru_v9_local.pt`, use the locked threshold `0.7727576494216919`, and set
-`FALL_SEQUENCE_LENGTH=24` / `FALL_TARGET_FPS=8`. Enable the preview with `PREVIEW_ENABLED=true`
-from a graphical desktop session. The preview displays fixed-range depth, the already-padded
-COCO17 skeleton and bbox, pose quality, collection readiness, score/threshold, cooldown, and FPS.
-Press `q` or Escape to stop the live process cleanly. The only live command remains:
+`models/fall/gru_v9_local.pt`, use the locked threshold `0.7727575898170471`, and set
+`FALL_SEQUENCE_LENGTH=24` / `FALL_TARGET_FPS=8`. This backend requires the recorded structured
+GRU bundle v1; use `legacy_gru` for raw state-dictionary checkpoints. Enable the preview with
+`PREVIEW_ENABLED=true` from a graphical desktop session. The preview displays fixed-range depth,
+the already-padded COCO17 skeleton and bbox, pose quality, collection readiness, score/threshold,
+cooldown, and FPS. Press `q` or Escape to stop the live process cleanly. The only live command remains:
 
 ```bash
 python main.py

@@ -136,6 +136,7 @@ class FallDetector:
                     feature_ema=feature_ema,
                     sequence_length=configured_length,
                     sample_fps=self.target_fps,
+                    decision_threshold=self.threshold,
                 )
             except Exception as exc:
                 raise RuntimeError(

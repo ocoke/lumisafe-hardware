@@ -22,8 +22,11 @@ publish a replacement checkpoint. Upstream metrics are context, not a Lumisafe a
 
 `legacy_gru` remains the production default and explicit rollback. The local `gru_v9` adapter is
 implemented as a supervised staging-demo path only; no replacement is promoted and no Raspberry Pi
-rehearsal result is claimed by this record. The selected checkpoint, validation-locked threshold,
-and rollback record are documented in `models/README.md`.
+rehearsal result is claimed by this record. Its selected checkpoint is a structured GRU bundle v1:
+COCO17/six features, hidden size 128, MLP size 64, a 24-sample/8 Hz feature contract, pose schema
+9, and threshold `0.7727575898170471`. Runtime validation uses restricted CPU loading, strict
+parameter loading, explicit metadata checks, and smoke inference; it does not calculate model
+hashes. The selected checkpoint, threshold, and rollback record are documented in `models/README.md`.
 Complete `evaluation/artifacts.example.json`, capture consented Lumisafe data, freeze v9 replays,
 and sign numeric recall, false-alert/device-day, time-to-detect, non-inferiority, event-matching,
 duplicate-alert, objective/tie-breaker, and temporal-event-policy requirements before viewing the
@@ -44,5 +47,6 @@ The development workstation is not deployment evidence. Record these values from
 - CPU, RSS/peak RSS, temperature, throttling, and soak duration: **pending**
 - network-timeout temporal-gap test: **pending**
 - notification, cooldown, Ctrl+C cleanup, and controlled fall/hard-negative results: **pending**
+- GRU bundle-v1 preflight (strict load and finite smoke inference): **pending on the target Pi**
 
 Failure to sustain 8 Hz blocks promotion; do not silently lower the fall sampling cadence.

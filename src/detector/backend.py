@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import math
 from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
 
@@ -55,6 +56,7 @@ class LegacyGRUBackend:
         feature_ema: float = 0.0,
         sequence_length: int = 24,
         sample_fps: float = 8.0,
+        _run_smoke_inference: bool = True,
     ) -> None:
         self.sequence_length = int(sequence_length)
         self.sample_fps = float(sample_fps)
@@ -66,6 +68,11 @@ class LegacyGRUBackend:
             feature_ema=feature_ema,
             sequence_length=self.sequence_length,
         )
+        if _run_smoke_inference:
+            self._run_smoke_inference()
+
+    def _run_smoke_inference(self) -> None:
+        """Confirm that a fully loaded model returns a finite probability."""
         smoke_xy = np.full((self.sequence_length, 17, 2), [120.0, 120.0], dtype=np.float32)
         smoke_conf = np.ones((self.sequence_length, 17), dtype=np.float32)
         smoke_present = np.ones((self.sequence_length,), dtype=np.float32)
@@ -105,6 +112,7 @@ class GRUV9Backend(LegacyGRUBackend):
         feature_ema: float = 0.0,
         sequence_length: int = native_sequence_length,
         sample_fps: float = native_sample_fps,
+        decision_threshold: float,
     ) -> None:
         if int(sequence_length) != self.native_sequence_length:
             raise ValueError(
@@ -116,6 +124,12 @@ class GRUV9Backend(LegacyGRUBackend):
                 "gru_v9 requires FALL_TARGET_FPS=8.0; "
                 f"received {sample_fps!r}"
             )
+        try:
+            runtime_threshold = float(decision_threshold)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("gru_v9 decision_threshold must be finite and in [0,1]") from exc
+        if not math.isfinite(runtime_threshold) or not 0.0 <= runtime_threshold <= 1.0:
+            raise ValueError("gru_v9 decision_threshold must be finite and in [0,1]")
         try:
             actual_bytes = Path(model_path).stat().st_size
         except OSError:
@@ -135,7 +149,48 @@ class GRUV9Backend(LegacyGRUBackend):
             feature_ema=feature_ema,
             sequence_length=self.native_sequence_length,
             sample_fps=self.native_sample_fps,
+            _run_smoke_inference=False,
         )
+        checkpoint = self.classifier.checkpoint
+        if checkpoint.kind != "bundle_v1":
+            raise ValueError("gru_v9 requires a structured GRU bundle v1, not a raw state_dict")
+        if checkpoint.pose_schema_version != 9:
+            raise ValueError(
+                "gru_v9 requires GRU bundle estimator.pose_schema_version=9; "
+                f"received {checkpoint.pose_schema_version!r}"
+            )
+        if checkpoint.decision_threshold is None:
+            raise ValueError("gru_v9 bundle v1 is missing decision_threshold")
+        if not math.isclose(
+            runtime_threshold,
+            checkpoint.decision_threshold,
+            rel_tol=0.0,
+            abs_tol=1e-6,
+        ):
+            raise ValueError(
+                "gru_v9 decision threshold mismatch: "
+                f"runtime={runtime_threshold!r}, bundle={checkpoint.decision_threshold!r} "
+                "(absolute tolerance 1e-6)"
+            )
+        logger.info(
+            "GRU checkpoint loaded: backend=%s format=%s model=(k=%d,f=%d,hidden=%d,mlp=%d)",
+            self.backend_name,
+            checkpoint.kind,
+            checkpoint.k,
+            checkpoint.feature_dim,
+            checkpoint.hidden_size,
+            checkpoint.mlp_size,
+        )
+        logger.info(
+            "GRU feature contract: sequence=%d kp_conf=%s min_kps=%d ema=%s threshold=%s estimator=%s",
+            checkpoint.sequence_length,
+            checkpoint.kp_conf_threshold,
+            checkpoint.min_kps,
+            checkpoint.ema,
+            runtime_threshold,
+            checkpoint.estimator_name or "unknown",
+        )
+        self._run_smoke_inference()
 
     def score_window(self, window: FallWindow) -> Optional[BackendScore]:
         score = super().score_window(window)
