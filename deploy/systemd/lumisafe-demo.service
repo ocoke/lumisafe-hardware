@@ -1,0 +1,26 @@
+[Unit]
+Description=Lumisafe unattended inference and web demo
+After=local-fs.target avahi-daemon.service
+Wants=avahi-daemon.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=junyu
+Group=junyu
+WorkingDirectory=/home/junyu/h26
+Environment=HOME=/home/junyu
+Environment=PYTHONUNBUFFERED=1
+RuntimeDirectory=lumisafe-demo
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -u /home/junyu/h26/demo.py
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=20
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

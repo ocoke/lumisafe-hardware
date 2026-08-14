@@ -194,6 +194,17 @@ class FallDetector:
             self._last_clear_log = now
         self.buffer.clear()
 
+    def reset(self, reason: str = "runtime reset") -> None:
+        """Discard temporal state when a camera session is replaced.
+
+        This is intentionally a local operation: callers must retain the loaded
+        classifier/model while ensuring no pose observations from an old camera
+        epoch can contribute to the next decision.
+        """
+        self._clear(reason)
+        self._absence_started = None
+        self._absence_reset_active = False
+
     def add_frame(self, pose: PoseResult) -> None:
         try:
             epoch = float(pose.timestamp)
